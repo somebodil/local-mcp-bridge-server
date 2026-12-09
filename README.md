@@ -35,6 +35,8 @@ Leave the window open while you use the extension. Every request shows up there 
 
 Paths may be absolute, start with `~` (your home folder), or be relative to the working folder, the folder the server was started in. Only the starting folder changes: `$HOME` and `~` stay your home folder. The server also tells Gemini, in its MCP instructions, your operating system, your home folder, the working folder and your shell, so that Gemini writes paths and commands that work, and that each `run_command` starts anew in the working folder (a `cd` does not carry over to the next call). It also tells Gemini that "the workspace", when you say it in the chat, is the working folder, that read_file's line numbers are not part of the file, to change part of a file with `edit_file` instead of writing it again, and where the whole output of a long command is. `read_file` and `list_directory` say that they only read (MCP's `readOnlyHint`): the extension runs such calls of one reply side by side. To work in another folder, start the server there: the extension tells the AI with a message soon after (it asks the server again once its list is half a minute old, or at once with its **Refresh**).
 
+The input schemas of the tools say what never works, for a client to check a call before it sends it (the extension does): no control characters in a path (in JSON, `\t` written for a backslash and a `t` is a tab), none but line breaks and tabs in a command line, and no empty `old_string`. A number or `true` written as a string is taken, as the tools take it.
+
 ## Gemini's own folder and instruction files
 
 The server tells the AI, in its MCP instructions, where Gemini's own folder on your computer is, the one its agent on the command line (Gemini CLI) uses, and where the project's own instructions and skills are: in the working folder. Where the two differ, the project's come first.
@@ -43,7 +45,7 @@ The server tells the AI, in its MCP instructions, where Gemini's own folder on y
 |---|---|---|---|
 | `~/.gemini` | `~/.gemini/GEMINI.md` | `~/.gemini/skills` | `GEMINI.md`, `.gemini/skills` |
 
-The two instruction files themselves go along, as they are when a conversation starts (the server reads them each time a client says hello): the AI has them from the first message, without a call of its own. A file that is not there, or is empty, is left out. The skills the AI reads with the tools when it needs them, like any other file.
+The two instruction files themselves go along, as they are when a conversation starts (the server reads them each time a client says hello): the AI has them from the first message, without a call of its own. Each is in a code fence longer than any run of backticks in it, so that nothing in a file (a code block it never closes) takes in what comes after it. A file that is not there, or is empty, is left out. The skills the AI reads with the tools when it needs them, like any other file.
 
 **Imports.** A file may pull in others with `@` and a path, as the Gemini CLI reads them:
 
@@ -55,7 +57,7 @@ The two instruction files themselves go along, as they are when a conversation s
 
 - The `@` stands at the start of the file or after a space, a tab or a line break; the path runs to the next of those and starts with `.`, `/` or a letter. It is relative to the folder of the file that holds it.
 - The imported file takes the place of the `@path`, between two comments that name it (`<!-- Imported from: ./style.md -->` ... `<!-- End of import from: ./style.md -->`). It may import files too, five files deep; a file is taken once.
-- An `@` in code (between backticks) is no import. A word after an `@` that names no file stays as written (`@someone`); a path that names no file leaves `<!-- Import failed: ./x.md - no such file -->`.
+- An `@` in code, as markdown has it, is no import: in a code block (fenced, indented, or never closed) or a code span. A word after an `@` that names no file stays as written (`@someone`); a path that names no file leaves `<!-- Import failed: ./x.md - no such file -->`.
 - **An import reaches only into the folder of the first file**, links followed: the project's `GEMINI.md` into the working folder, yours into `~/.gemini`. These files go to the AI of a chat page, that is to its maker's servers, and the `GEMINI.md` of a project someone else wrote must not pull in a key from your home folder.
 - A file that is over 20,000 characters with what it imports is only named, for the AI to read with the tools.
 

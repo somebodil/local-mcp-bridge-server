@@ -113,6 +113,13 @@ export function systemNote(tools: Switches, work: string): string {
   return lines.join("\n");
 }
 
+// What the tools take, said in their schemas so that a client can check a call before it sends it (Gemini MCP Bridge
+// does): only what is never right. A number or a true written as a string is taken (int() below), so the schemas
+// take it too. Control characters come from \b, \f or \t written in JSON for a backslash and a letter: no path has
+// them, and a command line has none but line breaks and tabs.
+const PATH = { type: "string", pattern: "^[^\\u0000-\\u001f\\u007f]*$", description: "No control characters: in JSON, write each backslash as \\\\." } as const;
+const COMMAND_TEXT = "^[^\\u0000-\\u0008\\u000b-\\u001f\\u007f]*$";
+
 export function builtinTools(tools: Switches): Tool[] {
   const list: Tool[] = [];
   if (tools.shell)
@@ -124,9 +131,9 @@ export function builtinTools(tools: Switches): Tool[] {
       inputSchema: {
         type: "object",
         properties: {
-          command: { type: "string", description: RUNS_BASH ? "The command line, in bash syntax only." : "The command line." },
-          cwd: { type: "string", description: "Folder to run in. Default: the working folder." },
-          timeout_seconds: { type: "number", description: "Stop the command after this long. Default 60, at most 600." },
+          command: { type: "string", pattern: COMMAND_TEXT, description: RUNS_BASH ? "The command line, in bash syntax only." : "The command line." },
+          cwd: { ...PATH, description: "Folder to run in. Default: the working folder." },
+          timeout_seconds: { type: ["number", "string"], description: "Stop the command after this long. Default 60, at most 600." },
         },
         required: ["command"],
       },
@@ -138,9 +145,9 @@ export function builtinTools(tools: Switches): Tool[] {
       inputSchema: {
         type: "object",
         properties: {
-          path: { type: "string" },
-          offset: { type: "integer", description: "First line to read, from 1." },
-          limit: { type: "integer", description: "Number of lines to read." },
+          path: PATH,
+          offset: { type: ["integer", "string"], description: "First line to read, from 1." },
+          limit: { type: ["integer", "string"], description: "Number of lines to read." },
         },
         required: ["path"],
       },
@@ -154,10 +161,10 @@ export function builtinTools(tools: Switches): Tool[] {
       inputSchema: {
         type: "object",
         properties: {
-          path: { type: "string" },
-          old_string: { type: "string", description: "The text to replace, exactly as the file has it." },
+          path: PATH,
+          old_string: { type: "string", minLength: 1, description: "The text to replace, exactly as the file has it." },
           new_string: { type: "string", description: "The text to put in its place." },
-          replace_all: { type: "boolean", description: "Replace every place old_string appears, not only one. Default false." },
+          replace_all: { type: ["boolean", "string"], description: "Replace every place old_string appears, not only one. Default false." },
         },
         required: ["path", "old_string", "new_string"],
       },
@@ -169,7 +176,7 @@ export function builtinTools(tools: Switches): Tool[] {
       inputSchema: {
         type: "object",
         properties: {
-          path: { type: "string" },
+          path: PATH,
           content: { type: "string" },
           append: { type: "boolean", description: "Add to the end instead of replacing." },
         },
@@ -180,7 +187,7 @@ export function builtinTools(tools: Switches): Tool[] {
     list.push({
       name: "list_directory",
       description: "List the files and folders in a folder.",
-      inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+      inputSchema: { type: "object", properties: { path: PATH }, required: ["path"] },
       annotations: { readOnlyHint: true },
     });
   return list;

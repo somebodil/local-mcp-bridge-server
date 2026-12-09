@@ -189,7 +189,7 @@ describe("tools", () => {
     writeFileSync(join(dir, ".gemini", "GEMINI.md"), "Answer in Korean.\n");
     const told = await hello("gemini-mcp-bridge", "0.11.0");
     assert.match(told, /\nYour own folder on my computer is ~\/\.gemini: your standing instructions are in ~\/\.gemini\/GEMINI\.md, /);
-    assert.match(told, /\n----- ~\/\.gemini\/GEMINI\.md -----\nAnswer in Korean\.\n----- end of ~\/\.gemini\/GEMINI\.md -----$/);
+    assert.match(told, /\n~\/\.gemini\/GEMINI\.md:\n```markdown\nAnswer in Korean\.\n```$/);
     // as it is now: read at each hello
     writeFileSync(join(dir, ".gemini", "GEMINI.md"), "Answer in French.\n");
     assert.match(await hello("another-client", "3.0.0"), /\nAnswer in French\.\n/);
@@ -203,7 +203,7 @@ describe("tools", () => {
       assert.match(note, /\nYour own folder on my computer is ~\/\.gemini: .* come first where they differ from yours\.$/);
       assert.equal(h.sendsInstructionFiles, false);
     }
-    assert.match(await new Hub(config({ mcpServers: {} }), undefined, dir, { home: dir }).instructions(), /\n----- GEMINI\.md in the working folder -----\nA file in a working folder\.\n/);
+    assert.match(await new Hub(config({ mcpServers: {} }), undefined, dir, { home: dir }).instructions(), /\nGEMINI\.md in the working folder:\n```markdown\nA file in a working folder\.\n/);
     rmSync(join(dir, "GEMINI.md"));
   });
 

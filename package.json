@@ -39,7 +39,8 @@
     "prepack": "node scripts/build.mjs"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.2"
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "mdast-util-from-markdown": "2.1.0"
   },
   "devDependencies": {
     "@types/node": "26.6.6",

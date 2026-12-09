@@ -26,6 +26,11 @@ describe("imports of an instruction file", () => {
     assert.deepEqual(paths("me@example.com x@./a.md @1st @ @-x"), []);
     // in code, between as many backticks as open it
     assert.deepEqual(paths("`@./inline.md` and ``a ` @./two.md``\n```\n@./fenced.md\n```\n@./real.md"), ["./real.md"]);
+    // as markdown has it: backticks with no match of their length open no code, nor does an escaped one; a code
+    // block that is indented or never closed is code
+    assert.deepEqual(paths("``\n\n@./a.md\n\n```\n```"), ["./a.md"]);
+    assert.deepEqual(paths("Type \\` for a backtick.\n\n@./b.md\n\nRun `x`."), ["./b.md"]);
+    assert.deepEqual(paths("    @./indented.md\n\n```\n@./open.md"), []);
     const [imp] = findImports("see @./a.md now");
     assert.deepEqual([imp.start, imp.end], [4, 11]);
   });
@@ -102,7 +107,7 @@ describe("what the AI is told about its own folder", () => {
     assert.deepEqual(await instructionFilesThere(work, home), [join(home, ".gemini", "GEMINI.md")]);
   });
 
-  it("gives the two instruction files as they are now, each between two lines that name it", async () => {
+  it("gives the two instruction files as they are now, each named and in a fence", async () => {
     const home = join(dir, "home1");
     const work = join(dir, "work1");
     write("home1/.gemini/GEMINI.md", "Answer in Korean.\n\n");
@@ -113,19 +118,24 @@ describe("what the AI is told about its own folder", () => {
       [
         FOLDER,
         "Your standing instructions, from ~/.gemini/GEMINI.md as it is now. Follow them:",
-        "----- ~/.gemini/GEMINI.md -----",
+        "~/.gemini/GEMINI.md:",
+        "```markdown",
         "Answer in Korean.",
-        "----- end of ~/.gemini/GEMINI.md -----",
+        "```",
         "This project's instructions, from GEMINI.md in the working folder as it is now; they come first where they differ from yours. Follow them:",
-        "----- GEMINI.md in the working folder -----",
+        "GEMINI.md in the working folder:",
+        "```markdown",
         "Run npm test before you say it works.\n<!-- Imported from: ./docs/style.md -->\nTwo spaces.\n<!-- End of import from: ./docs/style.md -->",
-        "----- end of GEMINI.md in the working folder -----",
+        "```",
       ].join("\n"),
     );
     assert.deepEqual(await instructionFilesThere(work, home), [join(home, ".gemini", "GEMINI.md"), join(work, "GEMINI.md")]);
     // as they are now: read again each time
     write("home1/.gemini/GEMINI.md", "Answer in French.");
     assert.match(await instructionNote(work, true, home), /\nAnswer in French\.\n/);
+    // the fence is longer than any run of backticks in the file: one never closed there does not make code of what follows
+    write("home1/.gemini/GEMINI.md", "Example:\n```bash\nls");
+    assert.match(await instructionNote(work, true, home), /GEMINI\.md:\n````markdown\nExample:\n```bash\nls\n````\n/);
   });
 
   it("only names a file that is too long with what it imports, and gives one file once", async () => {
@@ -139,6 +149,6 @@ describe("what the AI is told about its own folder", () => {
     write("home2/.gemini/GEMINI.md", "Mine.");
     const once = await instructionNote(join(home, ".gemini"), true, home);
     assert.equal(once.split("Mine.").length - 1, 1, once);
-    assert.ok(!once.includes("in the working folder -----"), once);
+    assert.ok(!once.includes("GEMINI.md in the working folder:"), once);
   });
 });

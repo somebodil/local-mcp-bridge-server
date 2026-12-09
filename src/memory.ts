@@ -3,8 +3,9 @@
 //
 // An import is a path after an @, as the Gemini CLI reads them (its memory import processor): the @ at the start
 // of the file or after a space, a tab or a line break; the path up to the next of those, starting with a ".", a
-// "/" or a letter, and relative to the folder of the file that holds it. An @ in code (between backticks) is no
-// import. Imports go five files deep; a file is taken once.
+// "/" or a letter, and relative to the folder of the file that holds it. An @ in code, as markdown (CommonMark) has
+// it, is no import: code blocks (fenced, indented, or never closed) and code spans. Imports go five files deep; a
+// file is taken once.
 //
 // The files go to the AI of a chat page, that is to its maker's servers, so an import reaches only into the folder
 // the first file is in (links followed): GEMINI.md of a project someone else wrote must not pull in a key from the
@@ -13,6 +14,8 @@
 import { readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
+import type { Nodes } from "mdast";
+import { fromMarkdown } from "mdast-util-from-markdown";
 
 const HOME_DIR = ".gemini";
 export const FILE = "GEMINI.md";
@@ -26,10 +29,15 @@ const READ_LIMIT = 1024 * 1024;
 const isSpace = (c: string) => c === " " || c === "\t" || c === "\n" || c === "\r";
 const isLetter = (c: string) => /^[A-Za-z]$/.test(c);
 
-/** Where code is in a text: between backticks, as many at the end as at the start. */
+/** Where code is in a text, as a markdown parser finds it (its backslash escapes, fences and code spans included). */
 function codeRegions(content: string): [number, number][] {
   const out: [number, number][] = [];
-  for (const m of content.matchAll(/(`+)([\s\S]*?)\1/g)) out.push([m.index, m.index + m[0].length]);
+  const walk = (n: Nodes): void => {
+    const at = n.position;
+    if ((n.type === "code" || n.type === "inlineCode") && at?.start.offset !== undefined && at.end.offset !== undefined) out.push([at.start.offset, at.end.offset]);
+    if ("children" in n) for (const c of n.children) walk(c);
+  };
+  walk(fromMarkdown(content));
   return out;
 }
 
@@ -146,7 +154,11 @@ export async function instructionNote(work: string, files = true, home = homedir
       lines.push(`${name} has ${text.length.toLocaleString("en-US")} characters (with what it imports), too many to show here: read it before you start.`);
       return;
     }
-    lines.push(`${intro} Follow them:`, `----- ${name} -----`, text.replace(/\s+$/, ""), `----- end of ${name} -----`);
+    const body = text.replace(/\s+$/, "");
+    // in a fence longer than any run of backticks in the file: nothing in it can end the fence early, nor make code
+    // of what comes after it
+    const fence = "`".repeat(Math.max(3, ...(body.match(/`+/g) ?? []).map((run) => run.length + 1)));
+    lines.push(`${intro} Follow them:`, `${name}:`, `${fence}markdown`, body, fence);
   };
   const [ownText, projectText] = await Promise.all([instructionFile(own), instructionFile(project)]);
   show(ownName, ownText, `Your standing instructions, from ${ownName} as it is now.`);
