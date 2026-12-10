@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { message } from "./log.ts";
 import { NAME } from "./name.ts";
 
 export type UpstreamConfig = (
@@ -35,7 +36,8 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 
 /** Checks what the user wrote, and says where it is wrong: a server must not start on a guess. */
 function check(raw: Record<string, unknown>, path: string): void {
-  const bad = (what: string) => {
+  // typed on the variable, not on the arrow function: only so does TypeScript know that nothing runs after a call
+  const bad: (what: string) => never = (what) => {
     throw new Error(`${path}: ${what}`);
   };
   if (raw.port !== undefined && !validPort(raw.port)) bad(`"port" must be a number from 1 to 65535, not ${JSON.stringify(raw.port)}`);
@@ -43,17 +45,16 @@ function check(raw: Record<string, unknown>, path: string): void {
   if (raw.tools !== undefined) {
     if (!isRecord(raw.tools)) bad('"tools" must be an object like {"shell": true, "files": true}');
     for (const k of ["shell", "files"]) {
-      const v = (raw.tools as Record<string, unknown>)[k];
+      const v = raw.tools[k];
       if (v !== undefined && typeof v !== "boolean") bad(`"tools.${k}" must be true or false`);
     }
   }
   if (raw.mcpServers !== undefined) {
     if (!isRecord(raw.mcpServers)) bad('"mcpServers" must be an object of named servers');
-    for (const [name, s] of Object.entries(raw.mcpServers as Record<string, unknown>)) {
+    for (const [name, s] of Object.entries(raw.mcpServers)) {
       if (!isRecord(s)) bad(`"mcpServers.${name}" must be an object`);
-      const entry = s as Record<string, unknown>;
-      if (typeof entry.command !== "string" && typeof entry.url !== "string") bad(`"mcpServers.${name}" needs "command" (a program to start) or "url"`);
-      if (entry.args !== undefined && !(Array.isArray(entry.args) && entry.args.every((a) => typeof a === "string"))) bad(`"mcpServers.${name}.args" must be a list of strings`);
+      if (typeof s.command !== "string" && typeof s.url !== "string") bad(`"mcpServers.${name}" needs "command" (a program to start) or "url"`);
+      if (s.args !== undefined && !(Array.isArray(s.args) && s.args.every((a) => typeof a === "string"))) bad(`"mcpServers.${name}.args" must be a list of strings`);
     }
   }
 }
@@ -62,7 +63,7 @@ function check(raw: Record<string, unknown>, path: string): void {
  * Reads the file, filling in what is missing. The file is written only on the first run or with a new token;
  * keys the server does not know (notes, "$schema") stay in it. Only its owner may read it.
  */
-export function loadConfig(path: string, opts: { newToken?: boolean } = {}): { config: Config; created: boolean; raw: Record<string, unknown> } {
+export function loadConfig(path: string, opts: { newToken?: boolean } = {}): { config: Config; created: boolean } {
   const created = !existsSync(path);
   let raw: Record<string, unknown> = {};
   if (!created) {
@@ -71,7 +72,7 @@ export function loadConfig(path: string, opts: { newToken?: boolean } = {}): { c
       if (!isRecord(parsed)) throw new Error("the file must hold one JSON object");
       raw = parsed;
     } catch (e) {
-      throw new Error(`Cannot read ${path}: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
+      throw new Error(`Cannot read ${path}: ${message(e)}`, { cause: e });
     }
     check(raw, path);
   }
@@ -85,7 +86,7 @@ export function loadConfig(path: string, opts: { newToken?: boolean } = {}): { c
   };
   if (created || !keepToken) saveConfig(path, { ...raw, ...config });
   else if (process.platform !== "win32" && (statSync(path).mode & 0o077) !== 0) chmodSync(path, 0o600);
-  return { config, created, raw };
+  return { config, created };
 }
 
 function saveConfig(path: string, config: Config & Record<string, unknown>): void {

@@ -37,15 +37,27 @@ export function short(v: unknown): string {
 }
 
 /**
+ * Control and direction characters: a terminal acts on them (a line passes for two, the cursor moves), or shows
+ * what follows them in another order. Only for replace(), which starts over at each call; test() and exec() of a
+ * /g expression go on from where the last one stopped.
+ */
+export const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028-\u202e\u2066-\u2069]/g;
+
+/**
  * Text on one line with no control or direction characters (a terminal shows it as it is), at most `max` long.
  * Only as much of the start as it takes is looked at: a file of megabytes is not copied to show 200 characters.
  */
 export function oneLine(s: string, max = 300): string {
   for (let take = max * 4; ; take *= 4) {
-    const t = s.slice(0, take).replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028-\u202e\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim();
+    const t = s.slice(0, take).replace(UNSAFE, " ").replace(/\s+/g, " ").trim();
     if (t.length > max) return `${t.slice(0, max - 3)}...`;
     if (take >= s.length) return t;
   }
 }
 
+/** A path as a log line shows it: its control and direction characters as spaces, and nothing else changed. */
+export const shownPath = (p: string): string => p.replace(UNSAFE, " ");
+
 export const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+/** The same with where it happened, for a failure of the server's own. */
+export const stackOf = (e: unknown): string => (e instanceof Error ? (e.stack ?? e.message) : String(e));

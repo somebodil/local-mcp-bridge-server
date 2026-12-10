@@ -11,12 +11,13 @@ cd myproject && npx local-mcp-bridge-server
 The folder you start it in is its working folder: commands start there, and relative paths (below). Node.js 20 or later. The first start creates the config file with a random token, then prints what to enter in the extension's options:
 
 ```
-local-mcp-bridge-server 0.12.0
+local-mcp-bridge-server 0.13.0
   URL:    http://127.0.0.1:7341/mcp
   Token:  3q2-...
   Config: /home/you/.config/local-mcp-bridge-server/config.json (new)
   Perf:   /home/you/.config/local-mcp-bridge-server/perf.log (when the extension's performance log is on)
   Folder: /home/you/myproject (the working folder: commands start here, and relative paths)
+  Files:  their names go to the AI at the start of each conversation (--no-file-list: not)
   Tools:  run_command, read_file, edit_file, list_directory
   Told:   /home/you/.gemini/GEMINI.md (Gemini's instruction files go to the AI, with what they import)
 ```
@@ -34,6 +35,16 @@ Leave the window open while you use the extension. Every request shows up there 
 | `write_file` | Only where `run_command` cannot write a file: without bash (`cmd.exe` on Windows) and with `--no-shell`. Writes a text file, or adds to its end. Missing folders are created. |
 
 Paths may be absolute, start with `~` (your home folder), or be relative to the working folder, the folder the server was started in. Only the starting folder changes: `$HOME` and `~` stay your home folder. The server also tells Gemini, in its MCP instructions, your operating system, your home folder, the working folder and your shell, so that Gemini writes paths and commands that work, and that each `run_command` starts anew in the working folder (a `cd` does not carry over to the next call). It also tells Gemini that "the workspace", when you say it in the chat, is the working folder, that read_file's line numbers are not part of the file, to change part of a file with `edit_file` instead of writing it again, and where the whole output of a long command is. `read_file` and `list_directory` say that they only read (MCP's `readOnlyHint`): the extension runs such calls of one reply side by side. To work in another folder, start the server there: the extension tells the AI with a message soon after (it asks the server again once its list is half a minute old, or at once with its **Refresh**).
+
+**The files of the working folder.** What the server tells the AI ends with the names of the files and folders in the working folder, as they are when a conversation starts: the AI reads the files it needs at once, instead of listing folder after folder first. At most 150 entries, four levels deep (when there are more, the shallow ones are taken first), in the order of their paths; a file with its size, a folder with a `/` (and `(partly listed)` or `(not listed)` where the list stops). Hidden ones are left out, and what is in `node_modules` and `__pycache__` (named, not listed); a link to a folder is named, never followed. Nothing is named when the working folder is your home folder or the root of a disk. `--no-file-list` leaves the names out. Gemini MCP Bridge before 0.13.0 would take a changed list for changed tools: to it the server sends none.
+
+```
+Files in the working folder now (all, 4 levels deep; hidden ones left out, and what is in node_modules and __pycache__):
+- README.md (1,204 bytes)
+- package.json (512 bytes)
+- src/
+- src/main.py (2,310 bytes)
+```
 
 The input schemas of the tools say what never works, for a client to check a call before it sends it (the extension does): no control characters in a path (in JSON, `\t` written for a backslash and a `t` is a tab), none but line breaks and tabs in a command line, and no empty `old_string`. A number or `true` written as a string is taken, as the tools take it.
 
@@ -66,7 +77,7 @@ The two instruction files themselves go along, as they are when a conversation s
 ## Options
 
 ```
-local-mcp-bridge-server [--port <n>] [--config <file>] [--no-shell] [--no-files] [--no-instruction-files] [--new-token]
+local-mcp-bridge-server [--port <n>] [--config <file>] [--no-shell] [--no-files] [--no-instruction-files] [--no-file-list] [--new-token]
 local-mcp-bridge-server token | perf-log
 ```
 

@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { request, type Server as HttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, parse } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -12,9 +12,11 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { RUNS_BASH } from "./builtin.ts";
 import { loadConfig, type Config } from "./config.ts";
 import { listen } from "./http.ts";
-import { Hub, VERSION } from "./hub.ts";
+import { Hub } from "./hub.ts";
 import { consoleLogger, oneLine, short, stamp, type Logger } from "./log.ts";
+import { VERSION } from "./name.ts";
 import { appendPerf, cleanLines } from "./perf.ts";
+import { workspaceFiles } from "./workspace.ts";
 
 const TOKEN = "test-token-0123456789abcdef";
 const WIN = process.platform === "win32";
@@ -199,12 +201,72 @@ describe("tools", () => {
     // turned off, or without the file tools: where the folder is, not the files
     writeFileSync(join(dir, "GEMINI.md"), "A file in a working folder.\n");
     for (const h of [new Hub(config({ mcpServers: {} }), undefined, dir, { home: dir, instructionFiles: false }), new Hub(config({ tools: { shell: true, files: false }, mcpServers: {} }), undefined, dir, { home: dir })]) {
-      const note = await h.instructions();
+      const note = await h.instructions({ files: false });
       assert.match(note, /\nYour own folder on my computer is ~\/\.gemini: .* come first where they differ from yours\.$/);
       assert.equal(h.sendsInstructionFiles, false);
     }
     assert.match(await new Hub(config({ mcpServers: {} }), undefined, dir, { home: dir }).instructions(), /\nGEMINI\.md in the working folder:\n```markdown\nA file in a working folder\.\n/);
     rmSync(join(dir, "GEMINI.md"));
+  });
+
+  it("names the files of the working folder last, the shallow ones first, and never those of the home folder", async () => {
+    const work = join(dir, "listed");
+    mkdirSync(join(work, "src", "a", "b", "c", "d"), { recursive: true });
+    mkdirSync(join(work, "node_modules", "pkg"), { recursive: true });
+    mkdirSync(join(work, ".git"));
+    writeFileSync(join(work, "README.md"), "hello\n");
+    writeFileSync(join(work, ".env"), "SECRET=1\n");
+    writeFileSync(join(work, "src", "main.py"), "print(1)\n");
+    writeFileSync(join(work, "src", "a", "b", "c", "deep.txt"), "deep\n");
+    writeFileSync(join(work, "node_modules", "pkg", "index.js"), "\n");
+    const note = await new Hub(config({ mcpServers: {} }), undefined, work, { home: dir }).instructions();
+    assert.equal(
+      note.slice(note.indexOf("\nFiles in the working folder now")),
+      [
+        "",
+        "Files in the working folder now (all, 4 levels deep; hidden ones left out, and what is in node_modules and __pycache__):",
+        "- README.md (6 bytes)",
+        "- node_modules/ (not listed)",
+        "- src/",
+        "- src/a/",
+        "- src/a/b/",
+        "- src/a/b/c/ (not listed)",
+        "- src/main.py (9 bytes)",
+      ].join("\n"),
+    );
+    // at most 150: the working folder itself first, then one level down; a folder cut short says so
+    const big = join(dir, "big");
+    mkdirSync(join(big, "data"), { recursive: true });
+    for (let i = 0; i < 10; i++) writeFileSync(join(big, `top${i}.txt`), "");
+    for (let i = 0; i < 200; i++) writeFileSync(join(big, "data", `row${String(i).padStart(3, "0")}.csv`), "");
+    const lines = (await workspaceFiles(big)).split("\n");
+    assert.equal(lines[0], "Files in the working folder now (the first 150, the shallow ones first; hidden ones left out, and what is in node_modules and __pycache__):");
+    assert.equal(lines.length, 1 + 150);
+    assert.ok(lines.includes("- data/ (partly listed)") && lines.includes("- top9.txt (0 bytes)") && lines.includes("- data/row138.csv (0 bytes)") && !lines.includes("- data/row139.csv (0 bytes)"));
+    mkdirSync(join(dir, "empty"));
+    assert.equal(await workspaceFiles(join(dir, "empty")), "Files in the working folder now: none.");
+    // the home folder and the root of a disk are no project's folder; --no-file-list turns it off
+    assert.equal(await workspaceFiles(homedir()), "");
+    assert.equal(await workspaceFiles(parse(dir).root), "");
+    const off = new Hub(config({ mcpServers: {} }), undefined, work, { home: dir, fileList: false });
+    assert.equal(off.sendsFileList, false);
+    assert.doesNotMatch(await off.instructions(), /Files in the working folder/);
+  });
+
+  it("sends the file list at each hello, but not to an extension that would take each new file for new tools", async () => {
+    const hello = async (name: string, version: string) => {
+      const c = new Client({ name, version });
+      await c.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers: { authorization: `Bearer ${TOKEN}` } } }));
+      try {
+        return c.getInstructions() ?? "";
+      } finally {
+        await c.close();
+      }
+    };
+    // the hub of these tests works in the folder the tests were started in: the project's own
+    assert.match(await hello("gemini-mcp-bridge", "0.13.0"), /\nFiles in the working folder now \(.*\n- package\.json \(\d[\d,]* bytes\)\n/s);
+    assert.match(await hello("another-client", "1.0.0"), /\nFiles in the working folder now /);
+    for (const version of ["0.12.0", "0.11.0", "0.9.0"]) assert.doesNotMatch(await hello("gemini-mcp-bridge", version), /Files in the working folder/, version);
   });
 
   it("starts commands and relative paths in the working folder; ~ and $HOME stay the home folder", async () => {
@@ -310,6 +372,8 @@ describe("tools", () => {
     for (let i = 0; i < 1005; i++) writeFileSync(join(many, `f${String(i).padStart(4, "0")}`), "");
     const out = (await call("list_directory", { path: many })).text.split("\n");
     assert.equal(out.length, 1 + 1000 + 1);
+    // the first 1000 by name, not as the file system returns them
+    assert.deepEqual([out[1], out[1000]], ["[FILE] f0000 (0 bytes)", "[FILE] f0999 (0 bytes)"]);
     assert.equal(out.at(-1), "... and 5 more");
   });
 

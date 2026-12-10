@@ -5,6 +5,7 @@
 
 import { appendFileSync, readFileSync, renameSync, statSync, type Stats } from "node:fs";
 import { dirname, join } from "node:path";
+import { UNSAFE } from "./log.ts";
 
 const PERF_MAX_BYTES = 1024 * 1024;
 /** Bodies larger than this are refused (the extension sends a few lines every ten seconds). */
@@ -23,7 +24,7 @@ export function perfLogPath(configPath: string): string {
 export function cleanLines(body: string): string[] {
   return body
     .split(/\r\n|\r|\n/)
-    .map((l) => l.replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028-\u202e\u2066-\u2069]/g, " ").trimEnd().slice(0, MAX_LINE))
+    .map((l) => l.replace(UNSAFE, " ").trimEnd().slice(0, MAX_LINE))
     .filter(Boolean)
     .slice(0, MAX_LINES);
 }

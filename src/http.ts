@@ -18,9 +18,9 @@ import type { Duplex } from "node:stream";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { VERSION, type Hub } from "./hub.ts";
-import { message, oneLine, short, silent, tagged, type Logger } from "./log.ts";
-import { NAME } from "./name.ts";
+import type { Hub } from "./hub.ts";
+import { message, oneLine, short, silent, stackOf, tagged, type Logger } from "./log.ts";
+import { NAME, VERSION } from "./name.ts";
 import { appendPerf, cleanLines, PERF_BODY_LIMIT } from "./perf.ts";
 
 const BODY_LIMIT = 8 * 1024 * 1024;
@@ -97,13 +97,16 @@ function helloIn(body: unknown): { name: string; version: string } | undefined {
 }
 
 /**
- * Gemini MCP Bridge before 0.11.0 tells the AI its own folder by itself, and reads the instruction files with
- * read_file: told by the server too, the AI would get them twice.
+ * What of the server's instructions a client takes. Gemini MCP Bridge before 0.11.0 tells the AI its own folder
+ * by itself, and reads the instruction files with read_file: told by the server too, the AI would get them twice.
+ * Before 0.13.0 it takes any change of the instructions for a change of the tools, and would send them all again
+ * after each file made or deleted: it gets no file list.
  */
-function tellsFolderItself(client: { name: string; version: string }): boolean {
-  if (client.name !== "gemini-mcp-bridge") return false;
+function takes(client: { name: string; version: string }): { own: boolean; files: boolean } {
+  if (client.name !== "gemini-mcp-bridge") return { own: true, files: true };
   const [major, minor] = client.version.split(".").map(Number);
-  return major === 0 && minor < 11;
+  const before = (m: number) => major === 0 && minor < m;
+  return { own: !before(11), files: !before(13) };
 }
 
 /** What a body asks for, on one line: the method of each message, and for a tool call the tool and its arguments. */
@@ -122,22 +125,18 @@ function describe(body: unknown): string {
     .join(", ");
 }
 
-/** The JSON-RPC errors in a reply: JSON, or the data lines of an event stream. */
+/** The JSON-RPC errors in a reply: always JSON, as the transport is made with enableJsonResponse. */
 function rpcErrors(text: string): string[] {
-  const start = text.trimStart()[0];
-  const parts = start === "{" || start === "[" ? [text] : text.split("\n").flatMap((l) => (l.startsWith("data:") ? [l.slice(5)] : []));
+  let v: unknown;
+  try {
+    v = JSON.parse(text);
+  } catch {
+    return [];
+  }
   const out: string[] = [];
-  for (const part of parts) {
-    let v: unknown;
-    try {
-      v = JSON.parse(part);
-    } catch {
-      continue;
-    }
-    for (const m of Array.isArray(v) ? v : [v]) {
-      const e = (m as { error?: { code?: unknown; message?: unknown } } | null)?.error;
-      if (e) out.push(`${String(e.code)} ${oneLine(String(e.message), 200)}`);
-    }
+  for (const m of Array.isArray(v) ? v : [v]) {
+    const e = (m as { error?: { code?: unknown; message?: unknown } } | null)?.error;
+    if (e) out.push(`${String(e.code)} ${oneLine(String(e.message), 200)}`);
   }
   return out;
 }
@@ -191,7 +190,7 @@ async function mcpRequest(hub: Hub, req: IncomingMessage, res: ServerResponse, l
   log.info(`← ${describe(parsed)} · ${Buffer.byteLength(body)} bytes from ${from(req)}`);
   const sent = watchReply(res);
   const hello = helloIn(parsed);
-  const server = mcpServerFor(hub, log, hello ? await hub.instructions(!tellsFolderItself(hello)) : undefined);
+  const server = mcpServerFor(hub, log, hello ? await hub.instructions(takes(hello)) : undefined);
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   transport.onerror = (e) => log.error(`transport: ${message(e)}`);
   res.on("finish", () => {
@@ -268,7 +267,7 @@ export function listen(hub: Hub, opts: ListenOptions): Promise<HttpServer> {
       if (perfFile) return await perfRequest(req, res, perfFile, log, perfTold);
       await mcpRequest(hub, req, res, log, ms);
     })().catch((e: unknown) => {
-      log.error(`internal error: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`);
+      log.error(`internal error: ${stackOf(e)}`);
       if (!res.headersSent) reply(res, 500, "Internal error");
     });
   });

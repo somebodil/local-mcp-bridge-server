@@ -7,14 +7,13 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ToolListChangedNotificationSchema, type CallToolResult, type Tool } from "@modelcontextprotocol/sdk/types.js";
-import pkg from "../package.json" with { type: "json" };
 import { builtinTools, callBuiltin, systemNote } from "./builtin.ts";
 import type { Config, UpstreamConfig } from "./config.ts";
 import { message, oneLine, silent, type Logger } from "./log.ts";
 import { instructionNote } from "./memory.ts";
-import { NAME } from "./name.ts";
+import { NAME, VERSION } from "./name.ts";
+import { workspaceFiles } from "./workspace.ts";
 
-export const VERSION = pkg.version;
 const SEPARATOR = "__";
 const CALL_TIMEOUT_MS = 30 * 60 * 1000;
 const CONNECT_TIMEOUT_MS = 20_000;
@@ -151,19 +150,23 @@ export class Hub {
   private readonly tellsFolder: boolean;
   /** And gets its instruction files themselves. */
   private readonly sendsFiles: boolean;
+  /** And the names of the files in the working folder (workspace.ts). */
+  private readonly listsFiles: boolean;
   /** The home folder the AI's own folder is in (another one in the tests). */
   private readonly home: string | undefined;
 
   /**
    * `instructionFiles` false: the AI's instruction files do not go into the instructions (--no-instruction-files).
+   * `fileList` false: nor the names of the files in the working folder (--no-file-list).
    * `home`: where its own folder is looked for, instead of the home folder.
    */
-  constructor(config: Config, log: Logger = silent, work = process.cwd(), opts: { instructionFiles?: boolean; home?: string } = {}) {
+  constructor(config: Config, log: Logger = silent, work = process.cwd(), opts: { instructionFiles?: boolean; fileList?: boolean; home?: string } = {}) {
     this.log = log;
     this.work = work;
     this.home = opts.home;
     this.tellsFolder = config.tools.files || config.tools.shell;
     this.sendsFiles = opts.instructionFiles !== false && config.tools.files;
+    this.listsFiles = opts.fileList !== false && this.tellsFolder;
     this.builtin = builtinTools(config.tools);
     this.builtinNames = new Set(this.builtin.map((t) => t.name));
     this.note = systemNote(config.tools, work);
@@ -189,20 +192,27 @@ export class Hub {
   }
 
   /**
-   * What the server says about itself at each hello: the computer, the tools, the pass-through servers, and the
-   * AI's own folder with its instruction files as they are now (memory.ts). `own` false: without the last, for a
-   * client that tells the AI its folder by itself.
+   * What the server says about itself at each hello: the computer, the tools, the pass-through servers, the AI's
+   * own folder with its instruction files as they are now (memory.ts), and last the files of the working folder
+   * (workspace.ts). For a client that tells the AI its folder by itself, `own` false leaves out the folder and its
+   * files; for one that would take each new file for a change of the tools, `files` false leaves out the list.
    */
-  async instructions(own = true): Promise<string> {
+  async instructions(client: { own?: boolean; files?: boolean } = {}): Promise<string> {
     const parts = [this.note];
     for (const u of this.upstreams) if (u.ok && u.instructions.trim()) parts.push(`Tools named ${u.name}${SEPARATOR}*: ${u.instructions.trim()}`);
-    if (own && this.tellsFolder) parts.push(await instructionNote(this.work, this.sendsFiles, this.home));
-    return parts.join("\n");
+    if (client.own !== false && this.tellsFolder) parts.push(await instructionNote(this.work, this.sendsFiles, this.home));
+    if (client.files !== false && this.listsFiles) parts.push(await workspaceFiles(this.work));
+    return parts.filter(Boolean).join("\n");
   }
 
   /** Whether the instruction files go along (for the lines the server prints when it starts). */
   get sendsInstructionFiles(): boolean {
     return this.sendsFiles;
+  }
+
+  /** Whether the names of the files in the working folder go along (the same). */
+  get sendsFileList(): boolean {
+    return this.listsFiles;
   }
 
   /** The pass-through servers that are not running, for the start report. */

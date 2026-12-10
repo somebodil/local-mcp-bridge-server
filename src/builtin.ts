@@ -7,7 +7,8 @@ import { appendFile, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } fr
 import { arch, homedir, platform, release, tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
-import { message, oneLine, silent, type Logger } from "./log.ts";
+import { message, oneLine, shownPath, silent, type Logger } from "./log.ts";
+import { NAME } from "./name.ts";
 
 /** Characters of each of stdout and stderr in the result: this many of its start and as many of its end. */
 const OUTPUT_PART = 100_000;
@@ -15,8 +16,8 @@ const OUTPUT_PART = 100_000;
 const SAVE_FROM = 2_000;
 /** A saved output stops growing here (a command that prints without end). */
 const SAVE_LIMIT = 50 * 1024 * 1024;
-/** Where the outputs are saved; each is deleted a day later (at the next save). */
-const OUTPUT_DIR = join(tmpdir(), "local-mcp-bridge-server", "output");
+/** Where the outputs are saved; each is deleted a day later (at a save, at most once an hour). */
+const OUTPUT_DIR = join(tmpdir(), NAME, "output");
 const SAVED_FOR_MS = 24 * 60 * 60 * 1000;
 const READ_LIMIT = 4 * 1024 * 1024;
 const LIST_LIMIT = 1000;
@@ -114,8 +115,8 @@ export function systemNote(tools: Switches, work: string): string {
 }
 
 // What the tools take, said in their schemas so that a client can check a call before it sends it (Gemini MCP Bridge
-// does): only what is never right. A number or a true written as a string is taken (int() below), so the schemas
-// take it too. Control characters come from \b, \f or \t written in JSON for a backslash and a letter: no path has
+// does): only what is never right. A number, and replace_all's true, written as a string is taken (int() and yes()
+// below), so the schemas take it too. Control characters come from \b, \f or \t written in JSON for a backslash and a letter: no path has
 // them, and a command line has none but line breaks and tabs.
 const PATH = { type: "string", pattern: "^[^\\u0000-\\u001f\\u007f]*$", description: "No control characters: in JSON, write each backslash as \\\\." } as const;
 const COMMAND_TEXT = "^[^\\u0000-\\u0008\\u000b-\\u001f\\u007f]*$";
@@ -227,6 +228,9 @@ function int(v: unknown): number | undefined {
   return typeof n === "number" && Number.isFinite(n) ? Math.floor(n) : undefined;
 }
 
+/** True, also when Gemini writes it as a string ("true"). */
+const yes = (v: unknown) => v === true || v === "true";
+
 /**
  * Runs a built-in tool; `name` is one of builtinTools(), `work` the working folder. Wrong arguments come back as
  * an error result. Each step is said in `log` before it is taken, so that a step that hangs is the last one there.
@@ -240,46 +244,56 @@ export async function callBuiltin(name: string, args: Record<string, unknown>, w
         const path = resolvePath(required(args, "path"), work);
         const offset = int(args.offset);
         const limit = int(args.limit);
-        log.info(`reading ${path}${offset !== undefined || limit !== undefined ? ` (offset ${offset ?? 1}, limit ${limit ?? "none"})` : ""}`);
+        log.info(`reading ${shownPath(path)}${offset !== undefined || limit !== undefined ? ` (offset ${offset ?? 1}, limit ${limit ?? "none"})` : ""}`);
         return await readText(path, offset, limit);
       }
       case "edit_file": {
         const path = resolvePath(required(args, "path"), work);
-        log.info(`editing ${path}`);
-        return await editText(path, required(args, "old_string"), required(args, "new_string"), args.replace_all === true || args.replace_all === "true");
+        log.info(`editing ${shownPath(path)}`);
+        return await editText(path, required(args, "old_string"), required(args, "new_string"), yes(args.replace_all));
       }
       case "write_file": {
         const path = resolvePath(required(args, "path"), work);
         const content = required(args, "content");
+        const append = args.append === true;
         const bytes = Buffer.byteLength(content);
-        log.info(`creating the folders of ${path} if missing`);
+        log.info(`creating the folders of ${shownPath(path)} if missing`);
         await mkdir(dirname(path), { recursive: true });
-        log.info(`${args.append === true ? "appending" : "writing"} ${bytes} bytes to ${path}`);
-        await (args.append === true ? appendFile : writeFile)(path, content);
-        return text(`${args.append === true ? "Added" : "Wrote"} ${bytes} bytes to ${path}.`);
+        log.info(`${append ? "appending" : "writing"} ${bytes} bytes to ${shownPath(path)}`);
+        await (append ? appendFile : writeFile)(path, content);
+        return text(`${append ? "Added" : "Wrote"} ${bytes} bytes to ${path}.`);
       }
       case "list_directory": {
         const path = resolvePath(required(args, "path"), work);
-        log.info(`listing ${path}`);
+        log.info(`listing ${shownPath(path)}`);
         return await listDirectory(path);
       }
       default:
         return text(`Unknown tool: ${name}`, true);
     }
   } catch (e) {
-    return text(e instanceof Error ? e.message : String(e), true);
+    return text(message(e), true);
   }
 }
 
-async function readText(path: string, offset?: number, limit?: number): Promise<CallToolResult> {
+/**
+ * The text of a regular file of at most READ_LIMIT bytes with no NUL in its first 8 KiB, or the error result that
+ * says why it is none: `folder` is what is said of a folder, `notDone` what is not done to a larger file.
+ */
+async function loadText(path: string, folder: string, notDone: string): Promise<string | CallToolResult> {
   const info = await stat(path);
-  if (info.isDirectory()) return text(`${path} is a folder; use list_directory.`, true);
+  if (info.isDirectory()) return text(folder, true);
   // a FIFO or a device has no size and may never end
   if (!info.isFile()) return text(`${path} is not a regular file.`, true);
-  if (info.size > READ_LIMIT) return text(`${path} has ${info.size} bytes; files over ${READ_LIMIT} bytes are not read. Use run_command (head, tail, grep).`, true);
+  if (info.size > READ_LIMIT) return text(`${path} has ${info.size} bytes; files over ${READ_LIMIT} bytes are not ${notDone}`, true);
   const buf = await readFile(path);
   if (buf.subarray(0, 8192).includes(0)) return text(`${path} is a binary file (${info.size} bytes).`, true);
-  const content = buf.toString("utf8");
+  return buf.toString("utf8");
+}
+
+async function readText(path: string, offset?: number, limit?: number): Promise<CallToolResult> {
+  const content = await loadText(path, `${path} is a folder; use list_directory.`, "read. Use run_command (head, tail, grep).");
+  if (typeof content !== "string") return content;
   if (!content) return text(`${path} is empty.`);
   const lines = linesOf(content);
   if (limit !== undefined && limit < 1) return text('"limit" must be 1 or more.', true);
@@ -315,13 +329,8 @@ const NUMBERED = /^\s*\d+\t/;
 async function editText(path: string, old: string, replacement: string, all: boolean): Promise<CallToolResult> {
   if (!old) return text('"old_string" is empty. To write a new file, use run_command with a here-document (or write_file, where there is one).', true);
   if (old === replacement) return text('"old_string" and "new_string" are the same: nothing to change.', true);
-  const info = await stat(path);
-  if (info.isDirectory()) return text(`${path} is a folder.`, true);
-  if (!info.isFile()) return text(`${path} is not a regular file.`, true);
-  if (info.size > READ_LIMIT) return text(`${path} has ${info.size} bytes; files over ${READ_LIMIT} bytes are not edited.`, true);
-  const buf = await readFile(path);
-  if (buf.subarray(0, 8192).includes(0)) return text(`${path} is a binary file (${info.size} bytes).`, true);
-  const content = buf.toString("utf8");
+  const content = await loadText(path, `${path} is a folder.`, "edited.");
+  if (typeof content !== "string") return content;
   let find = old;
   let put = replacement;
   if (!content.includes(find) && content.includes("\r\n") && !find.includes("\r")) {
@@ -340,10 +349,9 @@ async function editText(path: string, old: string, replacement: string, all: boo
       true,
     );
   }
-  const lineAt = (i: number) => content.slice(0, i).split("\n").length;
   if (at.length > 1 && !all)
     return text(
-      `"old_string" appears ${at.length} times in ${path}, at lines ${at.slice(0, 10).map(lineAt).join(", ")}${at.length > 10 ? ", ..." : ""}. ` +
+      `"old_string" appears ${at.length} times in ${path}, at lines ${linesAt(content, at.slice(0, 10)).join(", ")}${at.length > 10 ? ", ..." : ""}. ` +
         'Take in more lines around the one to change until it appears once, or set "replace_all" to change every one.',
       true,
     );
@@ -351,16 +359,27 @@ async function editText(path: string, old: string, replacement: string, all: boo
   await writeFile(path, updated);
   // the changed lines with two around them, as they are now, to check without reading the file again
   const lines = linesOf(updated);
-  const first = lineAt(at[0]);
+  const [first] = linesAt(content, [at[0]]);
   const from = Math.max(1, first - 2);
   const to = Math.min(lines.length, first + put.split("\n").length + 1);
   const count = all ? `${at.length} place${at.length > 1 ? "s" : ""}` : "1 place";
   return text(`Changed ${count} in ${path}. Lines ${from}-${to} of ${lines.length} now${all && at.length > 1 ? " (around the first place)" : ""}:\n${numberLines(lines, from, to)}`);
 }
 
+/** The line (from 1) of each position in `text`, the positions in order, as indexOf finds them: one pass over the text. */
+function linesAt(text: string, positions: number[]): number[] {
+  let line = 1;
+  let i = text.indexOf("\n");
+  return positions.map((p) => {
+    for (; i >= 0 && i < p; i = text.indexOf("\n", i + 1)) line++;
+    return line;
+  });
+}
+
 async function listDirectory(path: string): Promise<CallToolResult> {
   const entries = await readdir(path, { withFileTypes: true });
-  const shown = entries.slice(0, LIST_LIMIT);
+  // in order of their names before the cut: a folder of more than LIST_LIMIT shows the same ones each time
+  const shown = entries.sort((a, b) => a.name.localeCompare(b.name)).slice(0, LIST_LIMIT);
   // a link is listed as what it points to
   const infos = await Promise.all(shown.map((e) => (e.isDirectory() ? Promise.resolve(undefined) : stat(join(path, e.name)).catch(() => null))));
   const rows = shown.map((e, i) => {
@@ -448,7 +467,10 @@ class Saved {
         this.failed = message(e);
       });
       this.log.info(`the output is over ${SAVE_FROM} characters: saving the whole of it to ${this.path}`);
-      void pruneOutputs(this.log);
+      if (Date.now() - prunedAt >= PRUNE_EVERY_MS) {
+        prunedAt = Date.now();
+        void pruneOutputs(this.log);
+      }
     } catch (e) {
       this.failed = message(e);
       this.chunks = [];
@@ -475,6 +497,10 @@ class Saved {
     return `The whole output (${this.size.toLocaleString("en-US")} characters, ${lines.toLocaleString("en-US")} line${lines === 1 ? "" : "s"}${this.full ? `, saved up to ${SAVE_LIMIT / 1024 / 1024} MB` : ""}), stdout and stderr as they came, is in ${this.path}`;
   }
 }
+
+/** When the saved outputs were last looked through: each save would look at all of the day's again. */
+let prunedAt = 0;
+const PRUNE_EVERY_MS = 60 * 60 * 1000;
 
 /** Deletes the saved outputs older than a day. */
 async function pruneOutputs(log: Logger): Promise<void> {
@@ -508,6 +534,15 @@ export function stopAllCommands(): void {
   running.clear();
 }
 
+/** A command's result: how it ended, then the start and the end of its stdout and of its stderr. */
+function commandText(head: string, out: Kept, err: Kept): string {
+  const parts = [head];
+  if (out.total) parts.push(`--- stdout ---\n${out.text().replace(/\n$/, "")}`);
+  if (err.total) parts.push(`--- stderr ---\n${err.text().replace(/\n$/, "")}`);
+  if (!out.total && !err.total) parts.push("(no output)");
+  return parts.join("\n");
+}
+
 /**
  * Runs one command line. The result is ready when the shell exits, not when every process holding its output
  * does: a command may leave something running in the background (`server &`), which must not hold the answer.
@@ -517,12 +552,17 @@ async function runCommand(command: string, dir: string, timeoutSec: number, sign
   if (!(await stat(dir).catch(() => null))?.isDirectory()) return text(`The folder ${dir} does not exist.`, true);
   if (signal?.aborted) return text("Cancelled before it started.", true);
   const limitMs = Math.min(600, Math.max(1, timeoutSec)) * 1000;
-  log.info(`running with ${SHELL} in ${dir}, time limit ${limitMs / 1000} s: ${oneLine(command, 200)}`);
+  log.info(`running with ${SHELL} in ${shownPath(dir)}, time limit ${limitMs / 1000} s: ${oneLine(command, 200)}`);
   const bytes = Buffer.byteLength(command);
   const script = !WIN && bytes > ARG_BYTES ? join(await mkdtemp(join(tmpdir(), "gmb-command-")), "command.sh") : undefined;
   if (script) {
     log.info(`the command line has ${bytes} bytes, more than one argument may hold: it runs from ${script}`);
     await writeFile(script, command, { mode: 0o600 });
+    // a cancel while the file was written is not heard by the listener added below: it would run to its time limit
+    if (signal?.aborted) {
+      await rm(dirname(script), { recursive: true, force: true });
+      return text("Cancelled before it started.", true);
+    }
   }
   return new Promise((done) => {
     // cmd.exe /s /c strips the outer quotes: quoting the whole line keeps a quoted program path intact
@@ -566,14 +606,12 @@ async function runCommand(command: string, dir: string, timeoutSec: number, sign
         done(result);
       });
     };
+    // called by the close, by the exit 200 ms later and by a stop 1 s later: the first one answers
     const report = (code: number | null, sig: NodeJS.Signals | null) => {
+      if (finished) return;
       const head =
         stopped === "time" ? `Stopped after ${limitMs / 1000} s (time limit).` : stopped === "cancel" ? "Stopped: the call was cancelled." : `exit code: ${code ?? sig}`;
-      const parts = [head];
-      if (out.total) parts.push(`--- stdout ---\n${out.text().replace(/\n$/, "")}`);
-      if (err.total) parts.push(`--- stderr ---\n${err.text().replace(/\n$/, "")}`);
-      if (!out.total && !err.total) parts.push("(no output)");
-      finish(text(parts.join("\n"), stopped !== ""));
+      finish(text(commandText(head, out, err), stopped !== ""));
     };
     const stop = (why: "time" | "cancel") => {
       stopped = why;

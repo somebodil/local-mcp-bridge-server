@@ -5,11 +5,12 @@ import { parseArgs } from "node:util";
 import { stopAllCommands } from "./builtin.ts";
 import { defaultConfigPath, loadConfig, validPort } from "./config.ts";
 import { listen } from "./http.ts";
-import { Hub, VERSION } from "./hub.ts";
-import { consoleLogger } from "./log.ts";
+import { Hub } from "./hub.ts";
+import { consoleLogger, message, stackOf } from "./log.ts";
 import { instructionFilesThere } from "./memory.ts";
-import { NAME } from "./name.ts";
+import { NAME, VERSION } from "./name.ts";
 import { perfLogPath, showPerf } from "./perf.ts";
+import { workspaceFiles } from "./workspace.ts";
 
 const HELP = `${NAME} ${VERSION}: your computer's tools for chats on the web, through the Gemini MCP Bridge extension
 
@@ -26,6 +27,8 @@ Options:
   --no-instruction-files
                    Without Gemini's instruction files in what the AI is told: GEMINI.md of ~/.gemini and of the
                    working folder, with what they import (they are not sent with --no-files either)
+  --no-file-list   Without the names of the files in the working folder in what the AI is told at the start
+                   of a conversation (never sent for the home folder; nor with --no-shell and --no-files)
   --new-token      Make a new token (the extension then needs the new one)
   -h, --help       This text
   -v, --version    The version
@@ -53,6 +56,7 @@ async function main(): Promise<void> {
       "no-shell": { type: "boolean" },
       "no-files": { type: "boolean" },
       "no-instruction-files": { type: "boolean" },
+      "no-file-list": { type: "boolean" },
       "new-token": { type: "boolean" },
       help: { type: "boolean", short: "h" },
       version: { type: "boolean", short: "v" },
@@ -78,11 +82,11 @@ async function main(): Promise<void> {
   // a console closed under the server: the server goes on without its log
   process.stdout.on("error", () => undefined);
   // a mistake of the server's own is said at once; one request's failure never ends the server (http.ts)
-  process.on("unhandledRejection", (e) => log.error(`unexpected failure: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`));
+  process.on("unhandledRejection", (e) => log.error(`unexpected failure: ${stackOf(e)}`));
   process.on("uncaughtExceptionMonitor", (e) => log.error(`the server stops on an error of its own: ${e.stack ?? e.message}`));
   // the folder npx was started in: commands start there, and relative paths ($HOME stays the home folder)
   const work = process.cwd();
-  const hub = new Hub({ ...config, tools }, log, work, { instructionFiles: !values["no-instruction-files"] });
+  const hub = new Hub({ ...config, tools }, log, work, { instructionFiles: !values["no-instruction-files"], fileList: !values["no-file-list"] });
   // the port first: a second instance learns at once that it is taken
   const perfLog = perfLogPath(path);
   const http = await listen(hub, { port: listenPort, token: config.token, log, perfLog }).catch(async (e: NodeJS.ErrnoException) => {
@@ -108,6 +112,7 @@ async function main(): Promise<void> {
   const names = hub.listTools().map((t) => t.name);
   // which instruction files the AI gets now (they are read anew for each conversation)
   const told = hub.sendsInstructionFiles ? await instructionFilesThere(work) : [];
+  const listed = hub.sendsFileList && !!(await workspaceFiles(work));
   // the token goes only to a terminal, not into a file or a pipe the output is sent to
   const token = process.stdout.isTTY ? config.token : `(not printed here; run: ${NAME} token)`;
   const out = [
@@ -117,6 +122,7 @@ async function main(): Promise<void> {
     `  Config: ${path}${created ? " (new)" : ""}`,
     `  Perf:   ${perfLog} (when the extension's performance log is on)`,
     `  Folder: ${work} (the working folder: commands start here, and relative paths)`,
+    `  Files:  ${hub.sendsFileList ? (listed ? "their names go to the AI at the start of each conversation (--no-file-list: not)" : "not named to the AI (the home folder, or the root of a disk)") : "not named to the AI (turned off)"}`,
     `  Tools:  ${names.length ? names.join(", ") : "none"}`,
     `  Told:   ${hub.sendsInstructionFiles ? (told.length ? `${told.join(", ")} (Gemini's instruction files go to the AI, with what they import)` : "no GEMINI.md in ~/.gemini or in the working folder now") : "no instruction files (turned off)"}`,
     ...hub.notRunning().map((s) => `  Not running yet: ${s.name}${s.error ? ` (${s.error})` : " (starting)"}`),
@@ -131,6 +137,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((e: unknown) => {
-  process.stderr.write(`${NAME}: ${e instanceof Error ? e.message : String(e)}\n`);
+  process.stderr.write(`${NAME}: ${message(e)}\n`);
   process.exit(1);
 });

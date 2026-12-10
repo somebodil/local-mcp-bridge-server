@@ -16,9 +16,10 @@ import { homedir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import type { Nodes } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
+import { message } from "./log.ts";
 
 const HOME_DIR = ".gemini";
-export const FILE = "GEMINI.md";
+const FILE = "GEMINI.md";
 /** Imports inside imports are read this deep; deeper, the @path stays as written. */
 const MAX_DEPTH = 5;
 /** An instruction file, with what it imports, longer than this is only named: the AI reads it with the tools. */
@@ -43,8 +44,7 @@ function codeRegions(content: string): [number, number][] {
 
 /** The imports of a text: where each @path starts and ends, and the path. */
 export function findImports(content: string): { start: number; end: number; path: string }[] {
-  const code = codeRegions(content);
-  const out: { start: number; end: number; path: string }[] = [];
+  const found: { start: number; end: number; path: string }[] = [];
   for (let i = content.indexOf("@"); i >= 0; i = content.indexOf("@", i)) {
     if (i > 0 && !isSpace(content[i - 1])) {
       i++;
@@ -54,10 +54,13 @@ export function findImports(content: string): { start: number; end: number; path
     while (j < content.length && !isSpace(content[j])) j++;
     const path = content.slice(i + 1, j);
     const first = path[0] ?? "";
-    if ((first === "." || first === "/" || isLetter(first)) && !code.some(([a, b]) => i >= a && i < b)) out.push({ start: i, end: j, path });
+    if (first === "." || first === "/" || isLetter(first)) found.push({ start: i, end: j, path });
     i = j;
   }
-  return out;
+  // the markdown parse costs about 0.6 ms a KB, at each hello: only for a text with an @path in it
+  if (!found.length) return found;
+  const code = codeRegions(content);
+  return found.filter(({ start }) => !code.some(([a, b]) => start >= a && start < b));
 }
 
 /** `path` is `dir` or in it. */
@@ -73,7 +76,7 @@ async function readText(path: string): Promise<{ text: string } | { error: strin
     if (buf.subarray(0, 8192).includes(0)) return { error: "not a text file" };
     return { text: buf.toString("utf8") };
   } catch (e) {
-    return { error: (e as NodeJS.ErrnoException).code === "ENOENT" ? "no such file" : e instanceof Error ? e.message : String(e) };
+    return { error: (e as NodeJS.ErrnoException).code === "ENOENT" ? "no such file" : message(e) };
   }
 }
 
