@@ -1,7 +1,8 @@
 // Runs the built dist/cli.js the way users do, on the Node version at hand (CI runs it on the oldest one
-// package.json allows): --version, token, then a real start and an MCP tools/list over HTTP.
+// package.json allows): --version, token, a start without --home (refused), then a real start and an MCP
+// tools/list over HTTP.
 
-import { spawn, execFileSync } from "node:child_process";
+import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,9 +21,12 @@ const printed = execFileSync(process.execPath, [cli, "--version"], { encoding: "
 if (printed !== version) fail(`--version printed ${printed}, package.json has ${version}`);
 const token = execFileSync(process.execPath, [cli, "token", "--config", config], { encoding: "utf8" }).match(/Token: (\S+)/)?.[1];
 if (!token) fail("token printed no token");
+// without the AI's own folder and its instruction file the server does not start
+const bare = spawnSync(process.execPath, [cli, "--config", config], { encoding: "utf8" });
+if (bare.status !== 2 || !bare.stderr.includes("--home .gemini --instructions GEMINI.md")) fail(`without --home it exited with ${bare.status}: ${bare.stderr}`);
 
 const port = 40000 + Math.floor(Math.random() * 20000);
-const server = spawn(process.execPath, [cli, "--config", config, "--port", String(port)], { stdio: ["ignore", "pipe", "inherit"] });
+const server = spawn(process.execPath, [cli, "--home", dir, "--instructions", "GEMINI.md", "--config", config, "--port", String(port)], { stdio: ["ignore", "pipe", "inherit"] });
 await new Promise((resolve, reject) => {
   let out = "";
   server.stdout.on("data", (c) => {
@@ -46,4 +50,4 @@ if (init?.serverInfo?.name !== name) fail(`initialize answered ${JSON.stringify(
 // write_file only without bash (cmd.exe on Windows): elsewhere run_command writes files
 const expected = process.platform === "win32" ? "run_command,read_file,edit_file,write_file,list_directory" : "run_command,read_file,edit_file,list_directory";
 if (tools.join(",") !== expected) fail(`tools/list answered ${tools.join(",")}`);
-console.log(`smoke: ${version} on Node ${process.versions.node}: --version, token, start, tools/list all fine`);
+console.log(`smoke: ${version} on Node ${process.versions.node}: --version, token, no start without --home, start, tools/list all fine`);

@@ -1,5 +1,6 @@
-// Gemini's own instruction files on this computer, for the server's MCP instructions: GEMINI.md of its folder in
-// the home folder (~/.gemini) and of the working folder, as they are now, with what they import.
+// The AI's own instruction files on this computer, for the server's MCP instructions: the one in its own folder
+// (--home, as ~/.gemini) and the one of the same name in the working folder (--instructions, as GEMINI.md), as
+// they are now, with what they import; and the names and descriptions of its skills (skills.ts).
 //
 // An import is a path after an @, as the Gemini CLI reads them (its memory import processor): the @ at the start
 // of the file or after a space, a tab or a line break; the path up to the next of those, starting with a ".", a
@@ -11,15 +12,47 @@
 // the first file is in (links followed): GEMINI.md of a project someone else wrote must not pull in a key from the
 // home folder.
 
+import { statSync } from "node:fs";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import type { Nodes } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { message } from "./log.ts";
+import { skillFolders, skillsIndex, skillsThere } from "./skills.ts";
 
-const HOME_DIR = ".gemini";
-const FILE = "GEMINI.md";
+/** The AI's own folder (absolute) and the name of its instruction file: --home and --instructions. */
+export interface Own {
+  dir: string;
+  file: string;
+}
+
+/**
+ * The folder --home names: ~ and a relative path are in the home folder (.gemini is ~/.gemini), an absolute one
+ * stays as it is. It must be there.
+ */
+export function ownFolder(value: string, home = homedir()): string {
+  const s = value.trim();
+  if (!s) throw new Error("--home must not be empty");
+  const dir = s === "~" ? home : s.startsWith("~/") || s.startsWith("~\\") ? resolve(home, s.slice(2)) : resolve(home, s);
+  let isDir: boolean;
+  try {
+    isDir = statSync(dir).isDirectory();
+  } catch {
+    throw new Error(`--home ${value}: there is no folder ${dir}`);
+  }
+  if (!isDir) throw new Error(`--home ${value}: ${dir} is not a folder`);
+  return dir;
+}
+
+/** The name --instructions gives: of a file, as GEMINI.md, not a path. */
+export function instructionName(value: string): string {
+  const s = value.trim();
+  if (!s || s === "." || s === ".." || /[\\/]/.test(s) || /[\u0000-\u001f\u007f]/.test(s)) {
+    throw new Error(`--instructions takes the name of a file, as GEMINI.md, not ${JSON.stringify(value)}`);
+  }
+  return s;
+}
 /** Imports inside imports are read this deep; deeper, the @path stays as written. */
 const MAX_DEPTH = 5;
 /** An instruction file, with what it imports, longer than this is only named: the AI reads it with the tools. */
@@ -137,18 +170,19 @@ export async function instructionFile(path: string): Promise<string | undefined>
 const short = (path: string, home: string) => (inside(home, path) ? `~${sep}${relative(home, path)}`.replace(/\\/g, "/") : path);
 
 /**
- * What the AI is told about its instructions and skills: where its own folder and the project's are, and the two
- * instruction files themselves where there are (`files` false: where they are only). The AI has them from the
- * first message this way, without a call of its own.
+ * What the AI is told about its instructions and skills: where its own folder `own` and the project's are, the two
+ * instruction files themselves where there are, and the names and descriptions of its skills (`files` false:
+ * where they are only). The AI has them from the first message this way, without a call of its own.
  */
-export async function instructionNote(work: string, files = true, home = homedir()): Promise<string> {
-  const own = join(home, HOME_DIR, FILE);
-  const project = join(work, FILE);
-  const ownName = short(own, home);
+export async function instructionNote(work: string, own: Own, files = true, home = homedir()): Promise<string> {
+  const mineFile = join(own.dir, own.file);
+  const project = join(work, own.file);
+  const shortOf = (path: string) => short(path, home);
+  const ownName = shortOf(mineFile);
   const lines = [
-    `Your own folder on my computer is ~/${HOME_DIR}: your standing instructions are in ${ownName}, your skills in ~/${HOME_DIR}/skills ` +
+    `Your own folder on my computer is ${shortOf(own.dir)}: your standing instructions are in ${ownName}, your skills in ${shortOf(skillFolders(own.dir, work).mine)} ` +
       "(a folder for each skill, whose SKILL.md says when and how to use it). " +
-      `In the working folder, ${FILE} and ${HOME_DIR}/skills (where there are) are that project's own instructions and skills, and come first where they differ from yours.`,
+      `In the working folder, ${own.file} and ${basename(own.dir)}/skills (where there are) are that project's own instructions and skills, and come first where they differ from yours.`,
   ];
   if (!files) return lines[0];
   const show = (name: string, text: string | undefined, intro: string) => {
@@ -163,17 +197,19 @@ export async function instructionNote(work: string, files = true, home = homedir
     const fence = "`".repeat(Math.max(3, ...(body.match(/`+/g) ?? []).map((run) => run.length + 1)));
     lines.push(`${intro} Follow them:`, `${name}:`, `${fence}markdown`, body, fence);
   };
-  const [ownText, projectText] = await Promise.all([instructionFile(own), instructionFile(project)]);
+  const [ownText, projectText, skills] = await Promise.all([instructionFile(mineFile), instructionFile(project), skillsThere(own.dir, work)]);
   show(ownName, ownText, `Your standing instructions, from ${ownName} as it is now.`);
-  // started in Gemini's own folder: the two are one file
-  const same = (await realpath(own).catch(() => own)) === (await realpath(project).catch(() => project));
-  if (!same) show(`${FILE} in the working folder`, projectText, `This project's instructions, from ${FILE} in the working folder as it is now; they come first where they differ from yours.`);
+  // started in the AI's own folder: the two are one file
+  const same = (await realpath(mineFile).catch(() => mineFile)) === (await realpath(project).catch(() => project));
+  if (!same) show(`${own.file} in the working folder`, projectText, `This project's instructions, from ${own.file} in the working folder as it is now; they come first where they differ from yours.`);
+  const index = skillsIndex(skills, work, shortOf);
+  if (index) lines.push(index);
   return lines.join("\n");
 }
 
 /** Which of the two instruction files are there now, for the lines the server prints when it starts. */
-export async function instructionFilesThere(work: string, home = homedir()): Promise<string[]> {
+export async function instructionFilesThere(work: string, own: Own): Promise<string[]> {
   const found: string[] = [];
-  for (const path of new Set([join(home, HOME_DIR, FILE), join(work, FILE)])) if ((await instructionFile(path)) !== undefined) found.push(path);
+  for (const path of new Set([join(own.dir, own.file), join(work, own.file)])) if ((await instructionFile(path)) !== undefined) found.push(path);
   return found;
 }

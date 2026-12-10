@@ -25,6 +25,8 @@ const node = (js: string) => `"${process.execPath}" -e "${js}"`;
 const UPSTREAM = join(import.meta.dirname, "..", "test", "upstream.mjs");
 const upstream = (env: Record<string, string> = {}) => ({ command: process.execPath, args: [UPSTREAM], env });
 const dir = mkdtempSync(join(tmpdir(), "gmbs-test-"));
+// Gemini's folder in the home folder of the tests, as --home .gemini --instructions GEMINI.md give it
+const GEMINI = { dir: join(dir, ".gemini"), file: "GEMINI.md" };
 let http: HttpServer;
 let hub: Hub;
 let url: string;
@@ -35,7 +37,7 @@ function config(extra: Partial<Config> = {}): Config {
 
 before(async () => {
   writeFileSync(join(dir, "hello.txt"), "line1\nline2\nline3\n");
-  hub = new Hub(config(), undefined, undefined, { home: dir });
+  hub = new Hub(config(), undefined, undefined, { own: GEMINI, home: dir });
   await hub.start();
   http = await listen(hub, { port: 0, token: TOKEN });
   url = `http://127.0.0.1:${(http.address() as AddressInfo).port}/mcp`;
@@ -56,7 +58,7 @@ function capture(): { log: Logger; lines: string[] } {
 
 /** A hub of its own for one test, closed even when the test fails (its child processes would keep the run alive). */
 async function withHub(cfg: Config, fn: (h: Hub) => void | Promise<void>, start = true): Promise<void> {
-  const h = new Hub(cfg, undefined, undefined, { home: dir });
+  const h = new Hub(cfg, undefined, undefined, { own: GEMINI, home: dir });
   try {
     if (start) await h.start();
     await fn(h);
@@ -128,7 +130,7 @@ describe("tools", () => {
   });
 
   it("leaves out the tools turned off, and does not tell Gemini about them", async () => {
-    const h = new Hub(config({ tools: { shell: false, files: true }, mcpServers: { off: { ...upstream(), disabled: true } } }), undefined, undefined, { home: dir });
+    const h = new Hub(config({ tools: { shell: false, files: true }, mcpServers: { off: { ...upstream(), disabled: true } } }), undefined, undefined, { own: GEMINI, home: dir });
     assert.deepEqual(
       h.listTools().map((t) => t.name),
       ["read_file", "edit_file", "write_file", "list_directory"],
@@ -200,12 +202,12 @@ describe("tools", () => {
     rmSync(join(dir, ".gemini"), { recursive: true });
     // turned off, or without the file tools: where the folder is, not the files
     writeFileSync(join(dir, "GEMINI.md"), "A file in a working folder.\n");
-    for (const h of [new Hub(config({ mcpServers: {} }), undefined, dir, { home: dir, instructionFiles: false }), new Hub(config({ tools: { shell: true, files: false }, mcpServers: {} }), undefined, dir, { home: dir })]) {
+    for (const h of [new Hub(config({ mcpServers: {} }), undefined, dir, { own: GEMINI, home: dir, instructionFiles: false }), new Hub(config({ tools: { shell: true, files: false }, mcpServers: {} }), undefined, dir, { own: GEMINI, home: dir })]) {
       const note = await h.instructions({ files: false });
       assert.match(note, /\nYour own folder on my computer is ~\/\.gemini: .* come first where they differ from yours\.$/);
       assert.equal(h.sendsInstructionFiles, false);
     }
-    assert.match(await new Hub(config({ mcpServers: {} }), undefined, dir, { home: dir }).instructions(), /\nGEMINI\.md in the working folder:\n```markdown\nA file in a working folder\.\n/);
+    assert.match(await new Hub(config({ mcpServers: {} }), undefined, dir, { own: GEMINI, home: dir }).instructions(), /\nGEMINI\.md in the working folder:\n```markdown\nA file in a working folder\.\n/);
     rmSync(join(dir, "GEMINI.md"));
   });
 
@@ -219,7 +221,7 @@ describe("tools", () => {
     writeFileSync(join(work, "src", "main.py"), "print(1)\n");
     writeFileSync(join(work, "src", "a", "b", "c", "deep.txt"), "deep\n");
     writeFileSync(join(work, "node_modules", "pkg", "index.js"), "\n");
-    const note = await new Hub(config({ mcpServers: {} }), undefined, work, { home: dir }).instructions();
+    const note = await new Hub(config({ mcpServers: {} }), undefined, work, { own: GEMINI, home: dir }).instructions();
     assert.equal(
       note.slice(note.indexOf("\nFiles in the working folder now")),
       [
@@ -248,7 +250,7 @@ describe("tools", () => {
     // the home folder and the root of a disk are no project's folder; --no-file-list turns it off
     assert.equal(await workspaceFiles(homedir()), "");
     assert.equal(await workspaceFiles(parse(dir).root), "");
-    const off = new Hub(config({ mcpServers: {} }), undefined, work, { home: dir, fileList: false });
+    const off = new Hub(config({ mcpServers: {} }), undefined, work, { own: GEMINI, home: dir, fileList: false });
     assert.equal(off.sendsFileList, false);
     assert.doesNotMatch(await off.instructions(), /Files in the working folder/);
   });
@@ -274,7 +276,7 @@ describe("tools", () => {
     // the real path: a command's cwd comes back resolved (/var is a link to /private/var on macOS)
     const work = realpathSync(join(dir, "work"));
     writeFileSync(join(work, "sub", "a.txt"), "in the project\n");
-    const h = new Hub(config({ mcpServers: {} }), undefined, work, { home: dir });
+    const h = new Hub(config({ mcpServers: {} }), undefined, work, { own: GEMINI, home: dir });
     const note = await h.instructions();
     assert.ok(note.includes(`\nWorking folder: ${work}. Relative paths in the tools start there`), note);
     // the user calls it "the workspace" in the chat: the AI is told which folder that is
@@ -884,6 +886,31 @@ describe("command line", () => {
     assert.equal(out, `URL:   http://127.0.0.1:7341/mcp\nToken: ${saved.token}\n`);
   });
 
+  it("does not start without --home and --instructions: it says how to, with the help, and exits with code 2", async () => {
+    const own = ["--home", dir, "--instructions", "GEMINI.md"];
+    for (const args of [[], ["--home", dir], ["--instructions", "GEMINI.md"], ["--port", "47124"]]) {
+      const r = await run([...args, "--config", path]);
+      assert.equal(r.code, 2, args.join(" "));
+      assert.equal(r.out, "");
+      assert.ok(r.err.startsWith("local-mcp-bridge-server: the server starts only with --home and --instructions, "), r.err);
+      assert.ok(r.err.includes("\n  local-mcp-bridge-server --home .gemini --instructions GEMINI.md\n"), r.err);
+      assert.match(r.err, /\nUsage:\n[\s\S]*\nNeeded to start the server:\n {2}--home <folder>/);
+    }
+    // the other commands need neither
+    assert.equal((await run(["token", "--config", path])).code, 0);
+    assert.equal((await run(["--help"])).code, 0);
+    // given, but wrong
+    for (const [args, msg] of [
+      [["--home", join(dir, "no-such-folder"), "--instructions", "GEMINI.md"], `--home ${join(dir, "no-such-folder")}: there is no folder ${join(dir, "no-such-folder")}`],
+      [["--home", dir, "--instructions", "docs/GEMINI.md"], '--instructions takes the name of a file, as GEMINI.md, not "docs/GEMINI.md"'],
+      [[...own.slice(0, 2), "--instructions", ""], '--instructions takes the name of a file, as GEMINI.md, not ""'],
+    ] as const) {
+      const r = await run([...args, "--config", path]);
+      assert.equal(r.code, 1, args.join(" "));
+      assert.equal(r.err, `local-mcp-bridge-server: ${msg}\n`);
+    }
+  });
+
   it("refuses bad input with a message and exit code 1", async () => {
     for (const [args, msg] of [
       [["--port", "abc"], /--port must be a number from 1 to 65535, not abc/],
@@ -891,29 +918,49 @@ describe("command line", () => {
       [["frobnicate"], /Unknown command: frobnicate/],
       [["--frobnicate"], /Unknown option '--frobnicate'/],
     ] as const) {
-      const r = await run([...args, "--config", path]);
+      const r = await run([...args, "--home", dir, "--instructions", "GEMINI.md", "--config", path]);
       assert.equal(r.code, 1, args.join(" "));
       assert.match(r.err, msg);
     }
   });
 
-  it("serves on the given port without saving it, also with a new token", async () => {
+  it("serves on the given port without saving it, also with a new token; --home is in the home folder", async () => {
     const before = JSON.parse(readFileSync(path, "utf8")) as { port: number; token: string };
     // started in a folder of its own: that is its working folder
     const work = realpathSync(join(dir, "cli"));
-    const p = spawn(process.execPath, [CLI, "--config", path, "--port", "47123", "--new-token"], { cwd: work });
+    // the home folder of the tests: --home .gemini is the .gemini in it
+    const home = realpathSync(dir);
+    for (const [where, name] of [
+      [join(home, ".gemini", "skills", "mine"), "mine"],
+      [join(home, ".gemini", "skills", "both"), "both"],
+      [join(work, ".gemini", "skills", "both"), "both"],
+    ]) {
+      mkdirSync(where, { recursive: true });
+      writeFileSync(join(where, "SKILL.md"), `---\nname: ${name}\ndescription: A skill.\n---\n`);
+    }
+    writeFileSync(join(home, ".gemini", "GEMINI.md"), "Mine.\n");
+    const env = { ...process.env, HOME: home, USERPROFILE: home };
+    const p = spawn(process.execPath, [CLI, "--home", ".gemini", "--instructions", "GEMINI.md", "--config", path, "--port", "47123", "--new-token"], { cwd: work, env });
     const out = await new Promise<string>((resolve) => {
       let s = "";
       p.stdout.on("data", (c: Buffer) => {
         s += c.toString();
-        if (s.includes("Tools:")) resolve(s);
+        if (s.includes("Skills:")) resolve(s);
       });
+      // stopped on its own: what it said, for the asserts below
+      p.on("close", () => resolve(s));
     });
     p.kill("SIGINT");
-    await new Promise((r) => p.on("close", r));
+    await new Promise((r) => (p.exitCode === null ? p.on("close", r) : r(null)));
+    rmSync(join(home, ".gemini"), { recursive: true });
+    rmSync(join(work, ".gemini"), { recursive: true });
     assert.match(out, /URL: {4}http:\/\/127\.0\.0\.1:47123\/mcp/);
     assert.match(out, /Token: {2}\(not printed here; run: local-mcp-bridge-server token\)/, "no terminal: no token");
     assert.ok(out.includes(`Folder: ${work} (the working folder`), out);
+    assert.ok(out.includes(`\n  Home:   ${join(home, ".gemini")} (the AI's own folder: --home; its instruction file: GEMINI.md)\n`), out);
+    assert.ok(out.includes(`\n  Told:   ${join(home, ".gemini", "GEMINI.md")} (the AI's instruction files go to it`), out);
+    // the project's "both" comes first: one of the AI's own is left
+    assert.ok(out.includes(`\n  Skills: 1 in ${join(home, ".gemini", "skills")}, 1 in ${join(work, ".gemini", "skills")} (their names and descriptions go to the AI)\n`), out);
     const after = JSON.parse(readFileSync(path, "utf8")) as { port: number; token: string };
     assert.equal(after.port, before.port);
     assert.notEqual(after.token, before.token);

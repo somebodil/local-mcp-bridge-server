@@ -1,23 +1,38 @@
 // local-mcp-bridge-server: the local MCP server that the Gemini MCP Bridge extension talks to.
 
-import { resolve } from "node:path";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { stopAllCommands } from "./builtin.ts";
 import { defaultConfigPath, loadConfig, validPort } from "./config.ts";
 import { listen } from "./http.ts";
 import { Hub } from "./hub.ts";
 import { consoleLogger, message, stackOf } from "./log.ts";
-import { instructionFilesThere } from "./memory.ts";
+import { instructionFilesThere, instructionName, ownFolder, type Own } from "./memory.ts";
 import { NAME, VERSION } from "./name.ts";
 import { perfLogPath, showPerf } from "./perf.ts";
+import { skillFolders, skillsThere } from "./skills.ts";
 import { workspaceFiles } from "./workspace.ts";
+
+const FOR_GEMINI = `${NAME} --home .gemini --instructions GEMINI.md`;
 
 const HELP = `${NAME} ${VERSION}: your computer's tools for chats on the web, through the Gemini MCP Bridge extension
 
 Usage:
-  ${NAME} [options]                     Start the server
+  ${NAME} --home <folder> --instructions <name> [options]   Start the server
   ${NAME} token [--config <file>]       Show the URL and the token for the extension
   ${NAME} perf-log [--config <file>]    Show the extension's performance log (an option of the extension)
+
+For Gemini:
+  ${FOR_GEMINI}
+
+Needed to start the server:
+  --home <folder>  The AI's own folder, as .gemini: its instruction file, and its skills in skills/<name>/SKILL.md.
+                   A relative path is in your home folder (.gemini is ${join(homedir(), ".gemini")}). The project's
+                   are the folder of the same name in the working folder (.gemini/skills)
+  --instructions <name>
+                   The name of the AI's instruction file, as GEMINI.md: the one in the AI's own folder and the one
+                   in the working folder go to the AI, with what they import
 
 Options:
   --port <n>       Port (default: from the config, 7341)
@@ -25,8 +40,8 @@ Options:
   --no-shell       Without the run_command tool
   --no-files       Without read_file, edit_file, list_directory (and write_file, there without bash or the shell)
   --no-instruction-files
-                   Without Gemini's instruction files in what the AI is told: GEMINI.md of ~/.gemini and of the
-                   working folder, with what they import (they are not sent with --no-files either)
+                   Without the AI's instruction files and the names and descriptions of its skills in what it is
+                   told, only where they are (they are not sent with --no-files either)
   --no-file-list   Without the names of the files in the working folder in what the AI is told at the start
                    of a conversation (never sent for the home folder; nor with --no-shell and --no-files)
   --new-token      Make a new token (the extension then needs the new one)
@@ -40,6 +55,14 @@ The config file also lists MCP servers to pass through, in the usual "mcpServers
   "mcpServers": { "playwright": { "command": "npx", "args": ["@playwright/mcp@latest"] } }
 `;
 
+/** Said when --home or --instructions is not given: the server does not start without them. */
+const NEEDED = `${NAME}: the server starts only with --home and --instructions, the AI's own folder and the name of
+its instruction file. For Gemini:
+
+  ${FOR_GEMINI}
+
+`;
+
 function port(value: string | undefined, fallback: number): number {
   if (value === undefined) return fallback;
   const p = Number(value);
@@ -51,6 +74,8 @@ async function main(): Promise<void> {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
+      home: { type: "string" },
+      instructions: { type: "string" },
       port: { type: "string" },
       config: { type: "string" },
       "no-shell": { type: "boolean" },
@@ -74,6 +99,12 @@ async function main(): Promise<void> {
     return void process.stdout.write(`URL:   http://127.0.0.1:${config.port}/mcp\nToken: ${config.token}\n`);
   }
   if (command !== "serve") throw new Error(`Unknown command: ${command}. See ${NAME} --help`);
+  // no default: what the AI is told of its own folder is always the one asked for
+  if (values.home === undefined || values.instructions === undefined) {
+    process.stderr.write(NEEDED + HELP);
+    process.exit(2);
+  }
+  const own: Own = { dir: ownFolder(values.home), file: instructionName(values.instructions) };
 
   const { config, created } = loadConfig(path, { newToken: values["new-token"] });
   const listenPort = port(values.port, config.port);
@@ -86,7 +117,7 @@ async function main(): Promise<void> {
   process.on("uncaughtExceptionMonitor", (e) => log.error(`the server stops on an error of its own: ${e.stack ?? e.message}`));
   // the folder npx was started in: commands start there, and relative paths ($HOME stays the home folder)
   const work = process.cwd();
-  const hub = new Hub({ ...config, tools }, log, work, { instructionFiles: !values["no-instruction-files"], fileList: !values["no-file-list"] });
+  const hub = new Hub({ ...config, tools }, log, work, { own, instructionFiles: !values["no-instruction-files"], fileList: !values["no-file-list"] });
   // the port first: a second instance learns at once that it is taken
   const perfLog = perfLogPath(path);
   const http = await listen(hub, { port: listenPort, token: config.token, log, perfLog }).catch(async (e: NodeJS.ErrnoException) => {
@@ -110,8 +141,11 @@ async function main(): Promise<void> {
 
   await hub.start();
   const names = hub.listTools().map((t) => t.name);
-  // which instruction files the AI gets now (they are read anew for each conversation)
-  const told = hub.sendsInstructionFiles ? await instructionFilesThere(work) : [];
+  // which instruction files and skills the AI gets now (they are read anew for each conversation)
+  const told = hub.sendsInstructionFiles ? await instructionFilesThere(work, own) : [];
+  const skills = hub.sendsInstructionFiles ? await skillsThere(own.dir, work) : [];
+  const theirs = skills.filter((s) => s.project).length;
+  const folders = skillFolders(own.dir, work);
   const listed = hub.sendsFileList && !!(await workspaceFiles(work));
   // the token goes only to a terminal, not into a file or a pipe the output is sent to
   const token = process.stdout.isTTY ? config.token : `(not printed here; run: ${NAME} token)`;
@@ -124,7 +158,15 @@ async function main(): Promise<void> {
     `  Folder: ${work} (the working folder: commands start here, and relative paths)`,
     `  Files:  ${hub.sendsFileList ? (listed ? "their names go to the AI at the start of each conversation (--no-file-list: not)" : "not named to the AI (the home folder, or the root of a disk)") : "not named to the AI (turned off)"}`,
     `  Tools:  ${names.length ? names.join(", ") : "none"}`,
-    `  Told:   ${hub.sendsInstructionFiles ? (told.length ? `${told.join(", ")} (Gemini's instruction files go to the AI, with what they import)` : "no GEMINI.md in ~/.gemini or in the working folder now") : "no instruction files (turned off)"}`,
+    `  Home:   ${own.dir} (the AI's own folder: --home; its instruction file: ${own.file})`,
+    `  Told:   ${hub.sendsInstructionFiles ? (told.length ? `${told.join(", ")} (the AI's instruction files go to it, with what they import)` : `no ${own.file} in ${own.dir} or in the working folder now`) : "no instruction files (turned off)"}`,
+    `  Skills: ${
+      hub.sendsInstructionFiles
+        ? skills.length
+          ? `${skills.length - theirs} in ${folders.mine}, ${theirs} in ${folders.project} (their names and descriptions go to the AI)`
+          : `none in ${folders.mine} or ${folders.project} now`
+        : "not sent (turned off)"
+    }`,
     ...hub.notRunning().map((s) => `  Not running yet: ${s.name}${s.error ? ` (${s.error})` : " (starting)"}`),
     "",
     "In Chrome: click the Gemini MCP Bridge icon > Settings, and enter the URL and the token.",

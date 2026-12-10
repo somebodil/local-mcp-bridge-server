@@ -10,7 +10,7 @@ import { ToolListChangedNotificationSchema, type CallToolResult, type Tool } fro
 import { builtinTools, callBuiltin, systemNote } from "./builtin.ts";
 import type { Config, UpstreamConfig } from "./config.ts";
 import { message, oneLine, silent, type Logger } from "./log.ts";
-import { instructionNote } from "./memory.ts";
+import { instructionNote, type Own } from "./memory.ts";
 import { NAME, VERSION } from "./name.ts";
 import { workspaceFiles } from "./workspace.ts";
 
@@ -152,21 +152,31 @@ export class Hub {
   private readonly sendsFiles: boolean;
   /** And the names of the files in the working folder (workspace.ts). */
   private readonly listsFiles: boolean;
-  /** The home folder the AI's own folder is in (another one in the tests). */
+  /** The AI's own folder and the name of its instruction file (--home, --instructions). */
+  private readonly own: Own | undefined;
+  /** The home folder, for the paths the AI is told with ~ (another one in the tests). */
   private readonly home: string | undefined;
 
   /**
-   * `instructionFiles` false: the AI's instruction files do not go into the instructions (--no-instruction-files).
-   * `fileList` false: nor the names of the files in the working folder (--no-file-list).
-   * `home`: where its own folder is looked for, instead of the home folder.
+   * `own`: the AI's own folder and the name of its instruction file; without it the AI is told of neither.
+   * `instructionFiles` false: the instruction files and the skills do not go into the instructions, only where they
+   * are (--no-instruction-files). `fileList` false: nor the names of the files in the working folder
+   * (--no-file-list). `home`: the home folder of the paths the AI is told with ~, instead of the real one.
    */
-  constructor(config: Config, log: Logger = silent, work = process.cwd(), opts: { instructionFiles?: boolean; fileList?: boolean; home?: string } = {}) {
+  constructor(
+    config: Config,
+    log: Logger = silent,
+    work = process.cwd(),
+    opts: { own?: Own; instructionFiles?: boolean; fileList?: boolean; home?: string } = {},
+  ) {
     this.log = log;
     this.work = work;
+    this.own = opts.own;
     this.home = opts.home;
-    this.tellsFolder = config.tools.files || config.tools.shell;
-    this.sendsFiles = opts.instructionFiles !== false && config.tools.files;
-    this.listsFiles = opts.fileList !== false && this.tellsFolder;
+    const anyTool = config.tools.files || config.tools.shell;
+    this.tellsFolder = !!opts.own && anyTool;
+    this.sendsFiles = !!opts.own && opts.instructionFiles !== false && config.tools.files;
+    this.listsFiles = opts.fileList !== false && anyTool;
     this.builtin = builtinTools(config.tools);
     this.builtinNames = new Set(this.builtin.map((t) => t.name));
     this.note = systemNote(config.tools, work);
@@ -193,19 +203,19 @@ export class Hub {
 
   /**
    * What the server says about itself at each hello: the computer, the tools, the pass-through servers, the AI's
-   * own folder with its instruction files as they are now (memory.ts), and last the files of the working folder
-   * (workspace.ts). For a client that tells the AI its folder by itself, `own` false leaves out the folder and its
-   * files; for one that would take each new file for a change of the tools, `files` false leaves out the list.
+   * own folder with its instruction files and skills as they are now (memory.ts), and last the files of the working
+   * folder (workspace.ts). For a client that tells the AI its folder by itself, `own` false leaves out the folder
+   * and its files; for one that would take each new file for a change of the tools, `files` false leaves out the list.
    */
   async instructions(client: { own?: boolean; files?: boolean } = {}): Promise<string> {
     const parts = [this.note];
     for (const u of this.upstreams) if (u.ok && u.instructions.trim()) parts.push(`Tools named ${u.name}${SEPARATOR}*: ${u.instructions.trim()}`);
-    if (client.own !== false && this.tellsFolder) parts.push(await instructionNote(this.work, this.sendsFiles, this.home));
+    if (client.own !== false && this.own && this.tellsFolder) parts.push(await instructionNote(this.work, this.own, this.sendsFiles, this.home));
     if (client.files !== false && this.listsFiles) parts.push(await workspaceFiles(this.work));
     return parts.filter(Boolean).join("\n");
   }
 
-  /** Whether the instruction files go along (for the lines the server prints when it starts). */
+  /** Whether the instruction files and the skills go along (for the lines the server prints when it starts). */
   get sendsInstructionFiles(): boolean {
     return this.sendsFiles;
   }
