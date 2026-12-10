@@ -4,6 +4,7 @@
 
 import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -25,7 +26,14 @@ if (!token) fail("token printed no token");
 const bare = spawnSync(process.execPath, [cli, "--config", config], { encoding: "utf8" });
 if (bare.status !== 2 || !bare.stderr.includes("--home .gemini --instructions GEMINI.md")) fail(`without --home it exited with ${bare.status}: ${bare.stderr}`);
 
-const port = 40000 + Math.floor(Math.random() * 20000);
+// a port the system gives as free: a random one may fall in a range Windows keeps for itself (EACCES)
+const port = await new Promise((resolve, reject) => {
+  const probe = createServer().once("error", reject);
+  probe.listen(0, "0.0.0.0", () => {
+    const { port } = probe.address();
+    probe.close(() => resolve(port));
+  });
+});
 const server = spawn(process.execPath, [cli, "--home", dir, "--instructions", "GEMINI.md", "--config", config, "--port", String(port)], { stdio: ["ignore", "pipe", "inherit"] });
 await new Promise((resolve, reject) => {
   let out = "";
