@@ -9,6 +9,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { ToolListChangedNotificationSchema, type CallToolResult, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import { builtinTools, callBuiltin, systemNote } from "./builtin.ts";
 import type { Config, UpstreamConfig } from "./config.ts";
+import { hooksNote } from "./hooks.ts";
 import { message, oneLine, silent, type Logger } from "./log.ts";
 import { instructionNote, type Own } from "./memory.ts";
 import { NAME, VERSION } from "./name.ts";
@@ -156,23 +157,27 @@ export class Hub {
   private readonly own: Own | undefined;
   /** The home folder, for the paths the AI is told with ~ (another one in the tests). */
   private readonly home: string | undefined;
+  /** The file or folder of the hooks the AI is told to keep (--hooks; hooks.ts). */
+  private readonly hooks: string | undefined;
 
   /**
    * `own`: the AI's own folder and the name of its instruction file; without it the AI is told of neither.
    * `instructionFiles` false: the instruction files and the skills do not go into the instructions, only where they
    * are (--no-instruction-files). `fileList` false: nor the names of the files in the working folder
-   * (--no-file-list). `home`: the home folder of the paths the AI is told with ~, instead of the real one.
+   * (--no-file-list). `hooks`: the file or folder of the hooks the AI is told to keep (--hooks). `home`: the home
+   * folder of the paths the AI is told with ~, instead of the real one.
    */
   constructor(
     config: Config,
     log: Logger = silent,
     work = process.cwd(),
-    opts: { own?: Own; instructionFiles?: boolean; fileList?: boolean; home?: string } = {},
+    opts: { own?: Own; instructionFiles?: boolean; fileList?: boolean; hooks?: string; home?: string } = {},
   ) {
     this.log = log;
     this.work = work;
     this.own = opts.own;
     this.home = opts.home;
+    this.hooks = opts.hooks;
     const anyTool = config.tools.files || config.tools.shell;
     this.tellsFolder = !!opts.own && anyTool;
     this.sendsFiles = !!opts.own && opts.instructionFiles !== false && config.tools.files;
@@ -202,13 +207,15 @@ export class Hub {
   }
 
   /**
-   * What the server says about itself at each hello: the computer, the tools, the pass-through servers, the AI's
-   * own folder with its instruction files and skills as they are now (memory.ts), and last the files of the working
-   * folder (workspace.ts). For a client that tells the AI its folder by itself, `own` false leaves out the folder
-   * and its files; for one that would take each new file for a change of the tools, `files` false leaves out the list.
+   * What the server says about itself at each hello: the computer, the tools, the hooks the AI is to keep as they
+   * are now (hooks.ts; to every client), the pass-through servers, the AI's own folder with its instruction files and
+   * skills as they are now (memory.ts), and last the files of the working folder (workspace.ts). For a client that
+   * tells the AI its folder by itself, `own` false leaves out the folder and its files; for one that would take each
+   * new file for a change of the tools, `files` false leaves out the list.
    */
   async instructions(client: { own?: boolean; files?: boolean } = {}): Promise<string> {
     const parts = [this.note];
+    if (this.hooks !== undefined) parts.push(await hooksNote(this.hooks, this.home));
     for (const u of this.upstreams) if (u.ok && u.instructions.trim()) parts.push(`Tools named ${u.name}${SEPARATOR}*: ${u.instructions.trim()}`);
     if (client.own !== false && this.own && this.tellsFolder) parts.push(await instructionNote(this.work, this.own, this.sendsFiles, this.home));
     if (client.files !== false && this.listsFiles) parts.push(await workspaceFiles(this.work));

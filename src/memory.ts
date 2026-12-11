@@ -100,7 +100,7 @@ export function findImports(content: string): { start: number; end: number; path
 const inside = (dir: string, path: string) => path === dir || path.startsWith(dir.endsWith(sep) ? dir : dir + sep);
 
 /** A text file's content, or why it is not one. */
-async function readText(path: string): Promise<{ text: string } | { error: string }> {
+export async function readText(path: string): Promise<{ text: string } | { error: string }> {
   try {
     const info = await stat(path);
     if (!info.isFile()) return { error: "not a file" };
@@ -167,7 +167,17 @@ export async function instructionFile(path: string): Promise<string | undefined>
 }
 
 /** A path as the AI is told it: with ~ for the home folder. */
-const short = (path: string, home: string) => (inside(home, path) ? `~${sep}${relative(home, path)}`.replace(/\\/g, "/") : path);
+export const short = (path: string, home: string) => (inside(home, path) ? `~${sep}${relative(home, path)}`.replace(/\\/g, "/") : path);
+
+/**
+ * A file's text as the AI is shown it: in a fence longer than any run of backticks in it, so that nothing in it can
+ * end the fence early, nor make code of what comes after it.
+ */
+export function fenced(text: string, language = ""): string[] {
+  const body = text.replace(/\s+$/, "");
+  const fence = "`".repeat(Math.max(3, ...(body.match(/`+/g) ?? []).map((run) => run.length + 1)));
+  return [`${fence}${language}`, body, fence];
+}
 
 /**
  * What the AI is told about its instructions and skills: where its own folder `own` and the project's are, the two
@@ -191,11 +201,7 @@ export async function instructionNote(work: string, own: Own, files = true, home
       lines.push(`${name} has ${text.length.toLocaleString("en-US")} characters (with what it imports), too many to show here: read it before you start.`);
       return;
     }
-    const body = text.replace(/\s+$/, "");
-    // in a fence longer than any run of backticks in the file: nothing in it can end the fence early, nor make code
-    // of what comes after it
-    const fence = "`".repeat(Math.max(3, ...(body.match(/`+/g) ?? []).map((run) => run.length + 1)));
-    lines.push(`${intro} Follow them:`, `${name}:`, `${fence}markdown`, body, fence);
+    lines.push(`${intro} Follow them:`, `${name}:`, ...fenced(text, "markdown"));
   };
   const [ownText, projectText, skills] = await Promise.all([instructionFile(mineFile), instructionFile(project), skillsThere(own.dir, work)]);
   show(ownName, ownText, `Your standing instructions, from ${ownName} as it is now.`);

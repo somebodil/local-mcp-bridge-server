@@ -6,6 +6,7 @@ import { parseArgs } from "node:util";
 import { stopAllCommands } from "./builtin.ts";
 import { defaultConfigPath, loadConfig, validPort } from "./config.ts";
 import { listen } from "./http.ts";
+import { hooksLine, hooksPath } from "./hooks.ts";
 import { Hub } from "./hub.ts";
 import { consoleLogger, message, stackOf } from "./log.ts";
 import { instructionFilesThere, instructionName, ownFolder, type Own } from "./memory.ts";
@@ -44,6 +45,11 @@ Options:
                    told, only where they are (they are not sent with --no-files either)
   --no-file-list   Without the names of the files in the working folder in what the AI is told at the start
                    of a conversation (never sent for the home folder; nor with --no-shell and --no-files)
+  --hooks <file or folder>
+                   Hooks the AI must keep: the file, or the files of the folder, go to it as they are at the start
+                   of each conversation, with the rule that they hold for each of its tool calls, as if they ran,
+                   and that it makes no call they would block. Nothing runs them. A relative path is in the
+                   working folder
   --new-token      Make a new token (the extension then needs the new one)
   -h, --help       This text
   -v, --version    The version
@@ -82,6 +88,7 @@ async function main(): Promise<void> {
       "no-files": { type: "boolean" },
       "no-instruction-files": { type: "boolean" },
       "no-file-list": { type: "boolean" },
+      hooks: { type: "string" },
       "new-token": { type: "boolean" },
       help: { type: "boolean", short: "h" },
       version: { type: "boolean", short: "v" },
@@ -105,6 +112,9 @@ async function main(): Promise<void> {
     process.exit(2);
   }
   const own: Own = { dir: ownFolder(values.home), file: instructionName(values.instructions) };
+  // the folder npx was started in: commands start there, and relative paths ($HOME stays the home folder)
+  const work = process.cwd();
+  const hooks = values.hooks === undefined ? undefined : hooksPath(values.hooks, work);
 
   const { config, created } = loadConfig(path, { newToken: values["new-token"] });
   const listenPort = port(values.port, config.port);
@@ -115,9 +125,7 @@ async function main(): Promise<void> {
   // a mistake of the server's own is said at once; one request's failure never ends the server (http.ts)
   process.on("unhandledRejection", (e) => log.error(`unexpected failure: ${stackOf(e)}`));
   process.on("uncaughtExceptionMonitor", (e) => log.error(`the server stops on an error of its own: ${e.stack ?? e.message}`));
-  // the folder npx was started in: commands start there, and relative paths ($HOME stays the home folder)
-  const work = process.cwd();
-  const hub = new Hub({ ...config, tools }, log, work, { own, instructionFiles: !values["no-instruction-files"], fileList: !values["no-file-list"] });
+  const hub = new Hub({ ...config, tools }, log, work, { own, instructionFiles: !values["no-instruction-files"], fileList: !values["no-file-list"], hooks });
   // the port first: a second instance learns at once that it is taken
   const perfLog = perfLogPath(path);
   const http = await listen(hub, { port: listenPort, token: config.token, log, perfLog }).catch(async (e: NodeJS.ErrnoException) => {
@@ -167,6 +175,7 @@ async function main(): Promise<void> {
           : `none in ${folders.mine} or ${folders.project} now`
         : "not sent (turned off)"
     }`,
+    `  Hooks:  ${hooks === undefined ? "none (--hooks <file or folder>: hooks the AI is told to keep)" : await hooksLine(hooks)}`,
     ...hub.notRunning().map((s) => `  Not running yet: ${s.name}${s.error ? ` (${s.error})` : " (starting)"}`),
     "",
     "In Chrome: click the Gemini MCP Bridge icon > Settings, and enter the URL and the token.",

@@ -211,6 +211,27 @@ describe("tools", () => {
     rmSync(join(dir, "GEMINI.md"));
   });
 
+  it("gives the hooks to keep at each hello, right after the computer, to every client", async () => {
+    const hooks = join(dir, "hooks-test");
+    mkdirSync(hooks);
+    writeFileSync(join(hooks, "guard.sh"), "exit 2\n");
+    const h = new Hub(config({ mcpServers: {} }), undefined, dir, { own: GEMINI, home: dir, hooks });
+    // an extension that tells the AI its folder by itself, or takes each new file for new tools, gets them too
+    for (const client of [{}, { own: false, files: false }]) {
+      const note = await h.instructions(client);
+      const at = note.indexOf("\nHooks: on my computer, hooks check each tool call");
+      assert.ok(at > 0 && note.startsWith("Computer: "), note);
+      assert.ok(!note.slice(0, at).includes("Your own folder"), note);
+      assert.ok(note.includes("\n~/hooks-test/guard.sh:\n```bash\nexit 2\n```"), note);
+    }
+    // as they are now: read at each hello
+    writeFileSync(join(hooks, "guard.sh"), "exit 0\n");
+    assert.match(await h.instructions(), /\n```bash\nexit 0\n```/);
+    rmSync(hooks, { recursive: true });
+    assert.match(await h.instructions(), /\nHooks for your tool calls are kept in ~\/hooks-test on my computer, but it cannot be read now/);
+    assert.doesNotMatch(await new Hub(config({ mcpServers: {} }), undefined, dir, { own: GEMINI, home: dir }).instructions(), /Hooks/);
+  });
+
   it("names the files of the working folder last, the shallow ones first, and never those of the home folder", async () => {
     const work = join(dir, "listed");
     mkdirSync(join(work, "src", "a", "b", "c", "d"), { recursive: true });
@@ -904,6 +925,7 @@ describe("command line", () => {
       [["--home", join(dir, "no-such-folder"), "--instructions", "GEMINI.md"], `--home ${join(dir, "no-such-folder")}: there is no folder ${join(dir, "no-such-folder")}`],
       [["--home", dir, "--instructions", "docs/GEMINI.md"], '--instructions takes the name of a file, as GEMINI.md, not "docs/GEMINI.md"'],
       [[...own.slice(0, 2), "--instructions", ""], '--instructions takes the name of a file, as GEMINI.md, not ""'],
+      [[...own, "--hooks", join(dir, "no-hooks")], `--hooks ${join(dir, "no-hooks")}: there is no file or folder ${join(dir, "no-hooks")}`],
     ] as const) {
       const r = await run([...args, "--config", path]);
       assert.equal(r.code, 1, args.join(" "));
@@ -939,13 +961,16 @@ describe("command line", () => {
       writeFileSync(join(where, "SKILL.md"), `---\nname: ${name}\ndescription: A skill.\n---\n`);
     }
     writeFileSync(join(home, ".gemini", "GEMINI.md"), "Mine.\n");
+    // --hooks: a relative path is in the working folder
+    mkdirSync(join(work, "hooks"));
+    writeFileSync(join(work, "hooks", "guard.sh"), "exit 0\n");
     const env = { ...process.env, HOME: home, USERPROFILE: home };
-    const p = spawn(process.execPath, [CLI, "--home", ".gemini", "--instructions", "GEMINI.md", "--config", path, "--port", "47123", "--new-token"], { cwd: work, env });
+    const p = spawn(process.execPath, [CLI, "--home", ".gemini", "--instructions", "GEMINI.md", "--hooks", "hooks", "--config", path, "--port", "47123", "--new-token"], { cwd: work, env });
     const out = await new Promise<string>((resolve) => {
       let s = "";
       p.stdout.on("data", (c: Buffer) => {
         s += c.toString();
-        if (s.includes("Skills:")) resolve(s);
+        if (s.includes("Hooks:")) resolve(s);
       });
       // stopped on its own: what it said, for the asserts below
       p.on("close", () => resolve(s));
@@ -954,6 +979,8 @@ describe("command line", () => {
     await new Promise((r) => (p.exitCode === null ? p.on("close", r) : r(null)));
     rmSync(join(home, ".gemini"), { recursive: true });
     rmSync(join(work, ".gemini"), { recursive: true });
+    rmSync(join(work, "hooks"), { recursive: true });
+    assert.ok(out.includes(`\n  Hooks:  ${join(work, "hooks")} (1 file in it now: the AI is told to keep them, as they are at the start of each conversation; nothing runs them)\n`), out);
     assert.match(out, /URL: {4}http:\/\/127\.0\.0\.1:47123\/mcp/);
     assert.match(out, /Token: {2}\(not printed here; run: local-mcp-bridge-server token\)/, "no terminal: no token");
     assert.ok(out.includes(`Folder: ${work} (the working folder`), out);

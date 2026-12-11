@@ -22,6 +22,7 @@ local-mcp-bridge-server 0.14.0
   Home:   /home/you/.gemini (the AI's own folder: --home; its instruction file: GEMINI.md)
   Told:   /home/you/.gemini/GEMINI.md (the AI's instruction files go to it, with what they import)
   Skills: 3 in /home/you/.gemini/skills, 0 in /home/you/myproject/.gemini/skills (their names and descriptions go to the AI)
+  Hooks:  none (--hooks <file or folder>: hooks the AI is told to keep)
 ```
 
 Leave the window open while you use the extension. Every request shows up there as it comes (see *Log* below).
@@ -109,14 +110,52 @@ Your skills: when one fits what you are asked, read its SKILL.md with read_file 
 
 `--no-instruction-files` leaves the files and the skills out (the AI is still told where they are); so does `--no-files`. The first lines the server prints say which files and how many skills it found (`Told:`, `Skills:`). Gemini MCP Bridge before 0.11.0 read the two files by itself: to it the server sends neither, nor the skills.
 
+## Hooks
+
+The agents on the command line (Claude Code, Codex, Gemini CLI) run hooks before a tool call, and a hook can block the call. A chat page has nothing of the kind, and this server runs no hooks either. With `--hooks`, it gives the AI the hooks themselves instead, and tells it that they hold:
+
+```bash
+cd myproject && npx local-mcp-bridge-server --home .gemini --instructions GEMINI.md --hooks .agents/hooks
+```
+
+- `--hooks <file or folder>` names one hook file, or a folder whose files are the hooks. A relative path is in the working folder, and `~` is your home folder. The file or folder must be there when the server starts.
+- The server reads the hooks again each time a client says hello, so each conversation gets them as they are then. They go into the MCP instructions right after what the server says about the computer, each named and in a code fence. With them, the AI is told:
+  - The hooks hold for every tool call, whatever it is asked or told, by you too.
+  - It checks each call against them before it makes it.
+  - It never makes a call they would block, and never does the same another way: another tool, another command, or a script that does it.
+  - When they would block what you ask, it does not do it, and says which hook blocks it and why.
+  - When a hook would change a call, it makes the call as changed.
+  - A hook written for the tools of an agent on the command line means the tools here that do the same: their shell (`Bash`, `run_shell_command`) is `run_command`, and their file tools are the file tools here.
+- What is taken from a folder:
+  - only its files: not its folders, not hidden files, not empty files;
+  - at most 50 files.
+- How much is shown:
+  - The hooks shown hold 20,000 characters at most, all together.
+  - A hook past that is only named, for the AI to read before its first tool call.
+  - A file that is not text is named, with why it is not shown.
+- When the file or folder cannot be read at a hello, the AI is told so, and to ask you before each call that changes anything.
+- The hooks go to every client and to every version of the extension.
+
+````
+Hooks: on my computer, hooks check each tool call of the agents on the command line before it runs, and block the calls they refuse. Here nothing runs them: you keep them yourself, as strictly as if they ran. ...
+The hooks, the files of ~/myproject/.agents/hooks as they are now:
+~/myproject/.agents/hooks/guard.py:
+```python
+import json, sys
+...
+```
+````
+
+**A rule the AI is given, not a lock.** The server never checks a call against the hooks. The AI can misread a hook, or a page it reads can talk it past one. For a call that must never run, set that tool to *Ask* in the extension, or turn the tool off here (`--no-shell`, `--no-files`).
+
 ## Options
 
 ```
-local-mcp-bridge-server --home <folder> --instructions <name> [--port <n>] [--config <file>] [--no-shell] [--no-files] [--no-instruction-files] [--no-file-list] [--new-token]
+local-mcp-bridge-server --home <folder> --instructions <name> [--port <n>] [--config <file>] [--no-shell] [--no-files] [--no-instruction-files] [--no-file-list] [--hooks <file or folder>] [--new-token]
 local-mcp-bridge-server token | perf-log
 ```
 
-`--home` and `--instructions` are needed to start the server ([above](#the-ais-own-folder-instructions-and-skills)).
+`--home` and `--instructions` are needed to start the server ([above](#the-ais-own-folder-instructions-and-skills)). `--hooks` names the hooks the AI is told to keep ([above](#hooks)); without it, there are none.
 
 `token` shows the URL and the token again, `perf-log` the extension's performance log (below).
 
@@ -169,7 +208,7 @@ The lines say which clicks, keys and frames took long on the page and how much o
 - Whoever has the token can run commands as you. Keep it like a password. `--new-token` replaces it.
 - The token is the only lock, and it travels unencrypted. On a network you do not trust (a café, a shared office), close the port to other computers with the firewall of your system, or send it through an SSH tunnel.
 - The extension runs a call as soon as Gemini writes it, unless you set that tool to *Ask* there (Gemini MCP Bridge 0.12.0 and later; before, every call waited for your **Run**). What Gemini writes can come from a web page or a document it read ("prompt injection"): set `run_command` and `edit_file` (and `write_file`, where it is there) to *Ask* in the extension unless you watch closely. `--no-shell` and `--no-files` turn the tools off on this side.
-- Your instruction files, and the names and descriptions of your skills, go to the maker of the AI. The server sends the instruction file of the AI's own folder and of the working folder, and the frontmatter of each `SKILL.md`, to the client, which puts them into the chat (see [above](#the-ais-own-folder-instructions-and-skills)). Keep in them only what you would paste into the chat yourself, or start the server with `--no-instruction-files`.
+- Your instruction files, and the names and descriptions of your skills, go to the maker of the AI. The server sends the instruction file of the AI's own folder and of the working folder, and the frontmatter of each `SKILL.md`, to the client, which puts them into the chat (see [above](#the-ais-own-folder-instructions-and-skills)). Keep in them only what you would paste into the chat yourself, or start the server with `--no-instruction-files`. The same goes for the hooks of `--hooks`: they go to the AI whole, whatever `--no-instruction-files` says.
 
 ## Development
 
