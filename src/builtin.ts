@@ -21,6 +21,8 @@ const OUTPUT_DIR = join(tmpdir(), NAME, "output");
 const SAVED_FOR_MS = 24 * 60 * 60 * 1000;
 const READ_LIMIT = 4 * 1024 * 1024;
 const LIST_LIMIT = 1000;
+/** A command's time limit at most (timeout_seconds). */
+const MAX_TIMEOUT_SEC = 600;
 /** Linux takes at most 128 KiB in one argument: a longer command line goes to bash as a script file. */
 const ARG_BYTES = 100_000;
 const WIN = process.platform === "win32";
@@ -322,48 +324,184 @@ function numberLines(lines: string[], from: number, to: number): string {
 /** A line as read_file shows it: Gemini copies the number into old_string now and then. */
 const NUMBERED = /^\s*\d+\t/;
 
+/** Where `find` is in `content`: the start and the end of each place, the places not overlapping. */
+function places(content: string, find: string): [number, number][] {
+  const out: [number, number][] = [];
+  for (let i = content.indexOf(find); i >= 0; i = content.indexOf(find, i + find.length)) out.push([i, i + find.length]);
+  return out;
+}
+
+/** Spaces that look the same as one, or nothing: the AI writes a space for each, as it does for a run of them. */
+const SPACE = /[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]/;
+/** Curly quotes: the AI writes them straight now and then, and the other way. */
+const QUOTES: Record<string, string> = { "\u2018": "'", "\u2019": "'", "\u201a": "'", "\u201b": "'", "\u201c": '"', "\u201d": '"', "\u201e": '"', "\u201f": '"' };
+/** What follows a character and belongs to it: combining marks, and the vowels and finals of Hangul written as jamo. */
+const BELONGS = /[\p{M}\u1160-\u11ff]/u;
+
+/**
+ * A text as edit_file compares it when old_string is not in the file as written: each character with what belongs
+ * to it in one Unicode form (NFC: Hangul as syllables), curly quotes straight, a run of spaces and tabs inside a line
+ * as one space, none at the end of a line, no CR before a line break. The indentation at the start of a line stays as
+ * it is (in code it means something). The character `i` comes from `s` from `map[i]` to `ends[i]`.
+ */
+function loose(s: string): { text: string; map: number[]; ends: number[] } {
+  let text = "";
+  const map: number[] = [];
+  const ends: number[] = [];
+  const lineEnd = (j: number) => j >= s.length || s[j] === "\n" || (s[j] === "\r" && s[j + 1] === "\n");
+  for (let i = 0; i < s.length; ) {
+    if (s[i] === "\r" && s[i + 1] === "\n") {
+      i++;
+      continue;
+    }
+    if (SPACE.test(s[i])) {
+      let j = i;
+      while (j < s.length && SPACE.test(s[j])) j++;
+      if (lineEnd(j)) {
+        // spaces at the end of a line are nothing
+      } else if (i === 0 || s[i - 1] === "\n") {
+        for (let k = i; k < j; k++) {
+          text += s[k];
+          map.push(k);
+          ends.push(k + 1);
+        }
+      } else {
+        text += " ";
+        map.push(i);
+        ends.push(j);
+      }
+      i = j;
+      continue;
+    }
+    let j = i + ((s.codePointAt(i) ?? 0) > 0xffff ? 2 : 1);
+    while (j < s.length && BELONGS.test(s[j])) j++;
+    const part = (QUOTES[s[i]] ?? s[i]) + s.slice(i + 1, j);
+    for (const c of part.normalize("NFC").split("")) {
+      text += c;
+      map.push(i);
+      ends.push(j);
+    }
+    i = j;
+  }
+  return { text, map, ends };
+}
+
+/** The places of `old` in `content` with both taken loosely (loose), as places in `content` as it is. */
+function loosePlaces(content: string, old: string): [number, number][] {
+  const want = loose(old).text;
+  if (!want.trim()) return [];
+  const c = loose(content);
+  // what was not matched stays: the spaces after the last character matched, the line break
+  return places(c.text, want).map(([a, b]) => [c.map[a], c.ends[b - 1]]);
+}
+
+/** Characters a reader cannot see, written out: what makes two lines that look the same differ. */
+const UNSEEN = /[\t\r\u0000-\u0008\u000b-\u001f\u007f-\u00a0\u1680\u2000-\u200f\u2028-\u202f\u205f-\u2064\u3000\ufeff]/g;
+const shown = (s: string) => `"${s.replace(UNSEEN, (c) => (c === "\t" ? "\\t" : c === "\r" ? "\\r" : `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`))}"`;
+
+/** Around position `at` of a line: at most 120 characters on each side. */
+const around = (s: string, at: number) => `${at > 120 ? "\u2026" : ""}${s.slice(Math.max(0, at - 120), at + 120)}${at + 120 < s.length ? "\u2026" : ""}`;
+
+/**
+ * Where old_string comes nearest to the file, when it is not there even loosely: the line it seems to start at,
+ * and the first of its lines that differs, as the file has it and as old_string has it, around where they part.
+ * Found by the longest line of old_string that is in one line of the file only (taken loosely); "" without one.
+ */
+function nearest(content: string, old: string): string {
+  const lines = linesOf(content);
+  const want = old.replace(/\r\n/g, "\n").split("\n");
+  const keys = lines.map((l) => loose(l).text.trim());
+  const anchors = want
+    .map((l, k) => ({ k, key: loose(l).text.trim() }))
+    .filter((a) => a.key.length >= 3)
+    .sort((a, b) => b.key.length - a.key.length)
+    .slice(0, 20);
+  for (const { k, key } of anchors) {
+    const hits: number[] = [];
+    for (let i = 0; i < keys.length && hits.length < 2; i++) if (keys[i].includes(key)) hits.push(i);
+    if (hits.length !== 1 || hits[0] < k) continue;
+    const start = hits[0] - k;
+    for (let j = 0; j < want.length; j++) {
+      const has = lines[start + j];
+      const w = want[j];
+      if (has === undefined) return `It seems to start at line ${start + 1}, but the file ends at line ${lines.length}, before the last ${want.length - j} lines of old_string.`;
+      const one = want.length === 1;
+      const same = one ? has.includes(w) : j === 0 ? has.endsWith(w) : j === want.length - 1 ? has.startsWith(w) : has === w;
+      if (same) continue;
+      // where the two part: the first line of old_string may start inside the file's line
+      const offset = j === 0 ? Math.max(0, has.indexOf(w.slice(0, 8))) : 0;
+      let d = 0;
+      while (d < w.length && has[offset + d] === w[d]) d++;
+      return (
+        `The nearest place starts at line ${start + 1}; line ${start + j + 1} is not the same.\n` +
+        `The file has:     ${shown(around(has, offset + d))}\n` +
+        `old_string has:   ${shown(around(w, d))}`
+      );
+    }
+  }
+  return "";
+}
+
+/** Why old_string is not in the file, with what to do. */
+function notThere(path: string, content: string, old: string): string {
+  if (old.split("\n").some((l) => NUMBERED.test(l)))
+    return `"old_string" is not in ${path}. It seems to carry read_file's line numbers: leave out the number and the tab in front of each line.`;
+  const near = nearest(content, old);
+  return (
+    `"old_string" is not in ${path}, not even with spaces, curly quotes and the Unicode form taken loosely. ` +
+    (near ? `${near}\nCopy the file's text as it is there (read_file with offset and limit shows it), with its indentation and line breaks.` : "Read that part of the file again (read_file with offset and limit) and copy it exactly, with its indentation and line breaks.")
+  );
+}
+
 /**
  * Replaces old_string with new_string in a text file: once, where it appears once, or everywhere with `all`. A
- * file with CRLF line ends takes old_string and new_string with LF ends too (Gemini writes LF).
+ * file with CRLF line ends takes old_string and new_string with LF ends too (Gemini writes LF). When old_string is
+ * not in the file as written, it is looked for loosely (loose): the AI often writes a run of spaces as one, a curly
+ * quote straight, or Hangul in another Unicode form, and a call that fails on that costs a round. The result says so.
  */
 async function editText(path: string, old: string, replacement: string, all: boolean): Promise<CallToolResult> {
   if (!old) return text('"old_string" is empty. To write a new file, use run_command with a here-document (or write_file, where there is one).', true);
   if (old === replacement) return text('"old_string" and "new_string" are the same: nothing to change.', true);
   const content = await loadText(path, `${path} is a folder.`, "edited.");
   if (typeof content !== "string") return content;
-  let find = old;
+  let at = places(content, old);
   let put = replacement;
-  if (!content.includes(find) && content.includes("\r\n") && !find.includes("\r")) {
-    find = old.replace(/\n/g, "\r\n");
-    put = replacement.replace(/\r?\n/g, "\r\n");
-  }
-  const at: number[] = [];
-  for (let i = content.indexOf(find); i >= 0; i = content.indexOf(find, i + find.length)) at.push(i);
+  let loosely = false;
+  if (!at.length && content.includes("\r\n") && !old.includes("\r")) at = places(content, old.replace(/\n/g, "\r\n"));
   if (!at.length) {
-    const numbered = old.split("\n").some((l) => NUMBERED.test(l));
-    return text(
-      `"old_string" is not in ${path}. ` +
-        (numbered
-          ? "It seems to carry read_file's line numbers: leave out the number and the tab in front of each line."
-          : "Read that part of the file again (read_file with offset and limit) and copy it exactly, with its indentation and line breaks."),
-      true,
-    );
+    at = loosePlaces(content, old);
+    loosely = at.length > 0;
   }
+  if (!at.length) return text(notThere(path, content, old), true);
+  // the line ends of the file, where old_string had to take them or it has only those
+  if (content.includes("\r\n") && !replacement.includes("\r") && (!content.includes(old) || !/(^|[^\r])\n/.test(content))) put = replacement.replace(/\n/g, "\r\n");
   if (at.length > 1 && !all)
     return text(
-      `"old_string" appears ${at.length} times in ${path}, at lines ${linesAt(content, at.slice(0, 10)).join(", ")}${at.length > 10 ? ", ..." : ""}. ` +
-        'Take in more lines around the one to change until it appears once, or set "replace_all" to change every one.',
+      `"old_string" appears ${at.length} times in ${path}${loosely ? " (taken loosely: spaces, curly quotes and the Unicode form)" : ""}, at lines ${linesAt(
+        content,
+        at.slice(0, 10).map(([a]) => a),
+      ).join(", ")}${at.length > 10 ? ", ..." : ""}. ` + 'Take in more lines around the one to change until it appears once, or set "replace_all" to change every one.',
       true,
     );
-  const updated = all ? content.split(find).join(put) : content.slice(0, at[0]) + put + content.slice(at[0] + find.length);
+  const use = all ? at : at.slice(0, 1);
+  let updated = "";
+  let from0 = 0;
+  for (const [a, b] of use) {
+    updated += content.slice(from0, a) + put;
+    from0 = b;
+  }
+  updated += content.slice(from0);
   await writeFile(path, updated);
   // the changed lines with two around them, as they are now, to check without reading the file again
   const lines = linesOf(updated);
-  const [first] = linesAt(content, [at[0]]);
+  const [first] = linesAt(content, [use[0][0]]);
   const from = Math.max(1, first - 2);
   const to = Math.min(lines.length, first + put.split("\n").length + 1);
-  const count = all ? `${at.length} place${at.length > 1 ? "s" : ""}` : "1 place";
-  return text(`Changed ${count} in ${path}. Lines ${from}-${to} of ${lines.length} now${all && at.length > 1 ? " (around the first place)" : ""}:\n${numberLines(lines, from, to)}`);
+  const count = all ? `${use.length} place${use.length > 1 ? "s" : ""}` : "1 place";
+  const how = loosely
+    ? " old_string was not in the file as written: it was found with spaces, curly quotes and the Unicode form taken loosely, and new_string was written as given."
+    : "";
+  return text(`Changed ${count} in ${path}.${how} Lines ${from}-${to} of ${lines.length} now${all && use.length > 1 ? " (around the first place)" : ""}:\n${numberLines(lines, from, to)}`);
 }
 
 /** The line (from 1) of each position in `text`, the positions in order, as indexOf finds them: one pass over the text. */
@@ -543,6 +681,13 @@ function commandText(head: string, out: Kept, err: Kept): string {
   return parts.join("\n");
 }
 
+/** What to do about a command that needs more time than it was given. */
+function longer(limitMs: number): string {
+  const more = limitMs < MAX_TIMEOUT_SEC * 1000 ? `a larger timeout_seconds (at most ${MAX_TIMEOUT_SEC})` : "";
+  const background = RUNS_BASH ? "start it in the background with its output in a file (nohup COMMAND > FILE 2>&1 &), and read the file in later calls" : "";
+  return ` If it needs longer: ${[more, background].filter(Boolean).join(", or ")}.`;
+}
+
 /**
  * Runs one command line. The result is ready when the shell exits, not when every process holding its output
  * does: a command may leave something running in the background (`server &`), which must not hold the answer.
@@ -551,7 +696,7 @@ async function runCommand(command: string, dir: string, timeoutSec: number, sign
   // the working folder too may be gone (deleted while the server runs)
   if (!(await stat(dir).catch(() => null))?.isDirectory()) return text(`The folder ${dir} does not exist.`, true);
   if (signal?.aborted) return text("Cancelled before it started.", true);
-  const limitMs = Math.min(600, Math.max(1, timeoutSec)) * 1000;
+  const limitMs = Math.min(MAX_TIMEOUT_SEC, Math.max(1, timeoutSec)) * 1000;
   log.info(`running with ${SHELL} in ${shownPath(dir)}, time limit ${limitMs / 1000} s: ${oneLine(command, 200)}`);
   const bytes = Buffer.byteLength(command);
   const script = !WIN && bytes > ARG_BYTES ? join(await mkdtemp(join(tmpdir(), "gmb-command-")), "command.sh") : undefined;
@@ -572,6 +717,8 @@ async function runCommand(command: string, dir: string, timeoutSec: number, sign
       windowsHide: true,
       windowsVerbatimArguments: WIN,
       stdio: ["ignore", "pipe", "pipe"],
+      // Python holds what it prints while its output is no terminal: stopped at the time limit, it would show none
+      env: { PYTHONUNBUFFERED: "1", ...process.env },
     });
     running.add(child);
     if (child.pid) log.info(`started: process ${child.pid}`);
@@ -610,7 +757,7 @@ async function runCommand(command: string, dir: string, timeoutSec: number, sign
     const report = (code: number | null, sig: NodeJS.Signals | null) => {
       if (finished) return;
       const head =
-        stopped === "time" ? `Stopped after ${limitMs / 1000} s (time limit).` : stopped === "cancel" ? "Stopped: the call was cancelled." : `exit code: ${code ?? sig}`;
+        stopped === "time" ? `Stopped after ${limitMs / 1000} s (time limit).${longer(limitMs)}` : stopped === "cancel" ? "Stopped: the call was cancelled." : `exit code: ${code ?? sig}`;
       finish(text(commandText(head, out, err), stopped !== ""));
     };
     const stop = (why: "time" | "cancel") => {

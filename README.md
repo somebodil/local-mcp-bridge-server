@@ -31,9 +31,9 @@ Leave the window open while you use the extension. Every request shows up there 
 
 | Tool | What it does |
 |---|---|
-| `run_command` | Runs a command line with `bash -c` (`cmd.exe` on Windows; `$SHELL` only when there is no bash), with a time limit (60 s by default, at most 600 s). Returns the exit code, stdout and stderr. Output over 2,000 characters is also saved whole to a file (stdout and stderr as they came, readable only by you, deleted a day later), and the result names it under the exit code with its number of lines; past 100,000 characters, the result keeps that many of the start and of the end of each of stdout and stderr, and says how much of the middle it cut. Gemini is told to write bash syntax only. It writes new files with it too: a here-document (`cat > FILE <<'GMB_EOF'` ... `GMB_EOF`) writes each line as it is, and code in another language goes into a file this way and runs in the same command, one round instead of two. A command line over 100 KB runs from a temporary script file (Linux takes at most 128 KiB in one argument). |
+| `run_command` | Runs a command line with `bash -c` (`cmd.exe` on Windows; `$SHELL` only when there is no bash), with a time limit (60 s by default, at most 600 s). Returns the exit code, stdout and stderr. Output over 2,000 characters is also saved whole to a file (stdout and stderr as they came, readable only by you, deleted a day later), and the result names it under the exit code with its number of lines; past 100,000 characters, the result keeps that many of the start and of the end of each of stdout and stderr, and says how much of the middle it cut. Gemini is told to write bash syntax only. It writes new files with it too: a here-document (`cat > FILE <<'GMB_EOF'` ... `GMB_EOF`) writes each line as it is, and code in another language goes into a file this way and runs in the same command, one round instead of two. A command line over 100 KB runs from a temporary script file (Linux takes at most 128 KiB in one argument). Python prints as it goes (`PYTHONUNBUFFERED=1`, unless you set it otherwise): a command stopped at its time limit still shows what it printed. That result also says what to do when a command needs longer: a larger `timeout_seconds`, or running it in the background with its output in a file. |
 | `read_file` | Reads a text file, whole or some of its lines, each line as its number, a tab and the line. |
-| `edit_file` | Changes part of a text file: replaces `old_string`, which has to appear once in it (or everywhere, with `replace_all`), with `new_string`, and returns the changed lines with two around them. When `old_string` is not there or appears more than once, it says so, with the lines where it does, and changes nothing. A file with CRLF line ends keeps them. |
+| `edit_file` | Changes part of a text file: replaces `old_string`, which has to appear once in it (or everywhere, with `replace_all`), with `new_string`, and returns the changed lines with two around them. When `old_string` is not in the file as written, it is looked for again loosely: Unicode in one form (Hangul as syllables, whether written so or as jamo), curly quotes as straight ones, a run of spaces and tabs inside a line as one space, and no spaces at the end of a line. The indentation at the start of a line has to be the same. Found once so, that place is changed, and the result says it was found loosely. When `old_string` is not there even loosely, or appears more than once, it says so and changes nothing. Not there: where the nearest place starts, the first line that differs (as the file has it and as `old_string` has it, with tabs and other spaces one cannot see written out). More than once: the lines where it appears. A file with CRLF line ends keeps them. |
 | `list_directory` | Lists a folder (at most 1000 entries); links show as what they point to. |
 | `write_file` | Only where `run_command` cannot write a file: without bash (`cmd.exe` on Windows) and with `--no-shell`. Writes a text file, or adds to its end. Missing folders are created. |
 
@@ -192,7 +192,18 @@ While it runs, the server writes to stdout each request as it comes, each step o
 14:33:52.143 ERROR #8 the connection closed after 1011 ms, before the reply was sent: the extension gave up or went away
 ```
 
-A string argument over 200 characters (the content of a file) shows as its start and its length; a result, as its length and its start.
+A string argument over 200 characters (the content of a file) shows as its start and its length; a result, as its length and its start. A call that failed gets more lines, so that it can be understood from the log alone. Each of them starts with the request's number:
+
+- the whole of why, a line each after `  | `, up to 4,000 characters, when it is longer than its `ERROR` line shows or has several lines;
+- its arguments (`  arguments:`), when the request's line cut them: each string up to 2,000 characters, its start and its end.
+
+```
+14:40:02.511 ERROR #9 edit_file failed (4 ms): "old_string" is not in /home/you/notes.md, not even with spaces, curly quotes and the Unicode form taken loosely. The nearest place starts at line 12; line 13 is not the same. The file...
+14:40:02.511 ERROR #9   | "old_string" is not in /home/you/notes.md, not even with spaces, curly quotes and the Unicode form taken loosely. The nearest place starts at line 12; line 13 is not the same.
+14:40:02.511 ERROR #9   | The file has:     "\t- second item"
+14:40:02.511 ERROR #9   | old_string has:   "  - second item"
+14:40:02.511 ERROR #9   | Copy the file's text as it is there (read_file with offset and limit shows it), with its indentation and line breaks.
+```
 
 ## Performance log
 

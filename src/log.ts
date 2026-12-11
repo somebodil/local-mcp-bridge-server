@@ -55,6 +55,25 @@ export function oneLine(s: string, max = 300): string {
   }
 }
 
+/** A character a terminal would act on, written out (as JSON writes it). */
+const written = (c: string) => (c === "\t" ? "\\t" : `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
+/**
+ * A value as JSON on one line, for a call that failed: each string at most `max` characters (its start and its
+ * end, with how much is cut between), control and direction characters written out.
+ */
+export function long(v: unknown, max = 2000): string {
+  const s =
+    JSON.stringify(v, (_k, x: unknown) => (typeof x === "string" && x.length > max ? `${x.slice(0, max / 2)}…(${x.length - max} chars cut)…${x.slice(-max / 2)}` : x)) ?? String(v);
+  return s.replace(UNSAFE, written);
+}
+
+/** A text of several lines as log lines, at most `max` characters of it: control and direction characters written out. */
+export function textLines(s: string, max = 4000): string[] {
+  const t = s.length > max ? `${s.slice(0, max)}…(${s.length - max} more characters)` : s;
+  return t.split(/\r?\n/).map((l) => l.replace(UNSAFE, written));
+}
+
 /** A path as a log line shows it: its control and direction characters as spaces, and nothing else changed. */
 export const shownPath = (p: string): string => p.replace(UNSAFE, " ");
 

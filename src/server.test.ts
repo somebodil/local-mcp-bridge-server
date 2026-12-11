@@ -174,9 +174,21 @@ describe("tools", () => {
     assert.match(lines[0] ?? "", /^INFO running with .* time limit 1 s: /);
     assert.match(lines[1] ?? "", /^INFO started: process \d+$/);
     assert.match(lines[2] ?? "", /^WARN time limit of 1 s reached: stopping process \d+/);
-    const timedOut = lines.at(-1) ?? "";
-    assert.match(timedOut, /^ERROR run_command failed \(\d+ ms\): Stopped after 1 s/);
+    const at = lines.findIndex((l) => l.startsWith("ERROR run_command failed"));
+    const timedOut = lines[at] ?? "";
+    assert.match(timedOut, /^ERROR run_command failed \(\d+ ms\): Stopped after 1 s \(time limit\)\. If it needs longer: a larger timeout_seconds/);
     assert.ok(timedOut.length < 600, "cut short, on one line");
+    // then the whole of it, a line each, up to 4,000 characters
+    const rest = lines.slice(at + 1);
+    assert.match(rest[0] ?? "", /^ERROR {3}\| Stopped after 1 s \(time limit\)\./);
+    assert.ok(rest.includes("ERROR   | a"), rest.slice(0, 5).join("\n"));
+    assert.ok(rest.length > 50 && rest.length < 600, String(rest.length));
+    // a long argument: the request's line shows its start, the failure all of it up to 2,000 characters
+    lines.splice(0);
+    const old = `${"x".repeat(250)} the end of a long old_string`;
+    await h.callTool("edit_file", { path: join(dir, "hello.txt"), old_string: old, new_string: "y" });
+    assert.ok(lines.some((l) => l.startsWith("ERROR edit_file failed")), lines.join("\n"));
+    assert.equal(lines.at(-1), `ERROR   arguments: ${JSON.stringify({ path: join(dir, "hello.txt"), old_string: old, new_string: "y" })}`);
   });
 
   it("tells the AI its own folder and gives its instruction files at each hello, but not to an extension that does so itself", async () => {
@@ -401,6 +413,8 @@ describe("tools", () => {
   });
 
   it("runs commands, with exit code, time limit and cut output", async () => {
+    // Python prints as it goes, so that what it printed is there when it is stopped at the time limit
+    assert.match((await call("run_command", { command: node("console.log(process.env.PYTHONUNBUFFERED)") })).text, /--- stdout ---\n1$/);
     const r = await call("run_command", { command: node("console.log('out');console.error('err');process.exit(3)"), cwd: dir });
     assert.equal(r.text, "exit code: 3\n--- stdout ---\nout\n--- stderr ---\nerr");
     const slow = await call("run_command", { command: node("setTimeout(function(){},5000)"), timeout_seconds: "1" });
@@ -450,7 +464,7 @@ describe("tools", () => {
     assert.match((await call("edit_file", { path: f, old_string: "a = 1", new_string: "a = 2", replace_all: true })).text, /^Changed 2 places in /);
     assert.equal(readFileSync(f, "utf8"), "a = 2\nb = 1\na = 2\n");
     // not there, or there only with read_file's numbers
-    assert.match((await call("edit_file", { path: f, old_string: "c = 1", new_string: "c = 2" })).text, /is not in .*Read that part of the file again/);
+    assert.match((await call("edit_file", { path: f, old_string: "c = 1", new_string: "c = 2" })).text, /is not in .*, not even with spaces, curly quotes and the Unicode form taken loosely\. Read that part of the file again/);
     assert.match((await call("edit_file", { path: f, old_string: "2\tb = 1", new_string: "b = 3" })).text, /carry read_file's line numbers/);
     assert.match((await call("edit_file", { path: f, old_string: "", new_string: "x" })).text, /"old_string" is empty/);
     assert.match((await call("edit_file", { path: f, old_string: "b = 1", new_string: "b = 1" })).text, /the same: nothing to change/);
@@ -462,6 +476,42 @@ describe("tools", () => {
     // and its lines are shown without the carriage returns, by edit_file and by read_file
     assert.equal(crlf.text, `Changed 1 place in ${f}. Lines 1-4 of 4 now:\n1\tx\n2\ty2\n3\ty3\n4\tz`);
     assert.equal((await call("read_file", { path: f })).text, "1\tx\n2\ty2\n3\ty3\n4\tz");
+  });
+
+  it("finds old_string loosely when it is not there as written, and says where it parts from the file when not even so", async () => {
+    const f = join(dir, "loose.md");
+    const NBSP = String.fromCharCode(0xa0);
+    // Hangul written as jamo (NFD), a run of spaces in a table, a no-break space, curly quotes, spaces at a line end
+    const table = `| 채널 | 설명   |${NBSP}\n|---|---|\n| “CUSTOM” | 사용자 정의 채널   |  \n\n끝\n`.replace("채널", "채널".normalize("NFD"));
+    writeFileSync(f, table);
+    const r = await call("edit_file", { path: f, old_string: '| 채널 | 설명 |\n|---|---|\n| "CUSTOM" | 사용자 정의 채널 |', new_string: "| 채널 | 뜻 |" });
+    assert.equal(r.isError, false, r.text);
+    assert.match(r.text, /^Changed 1 place in .*\. old_string was not in the file as written: it was found with spaces, curly quotes and the Unicode form taken loosely, and new_string was written as given\./);
+    // what was not matched stays as it was: the spaces at the end of the last line, the empty line, the rest
+    assert.equal(readFileSync(f, "utf8"), "| 채널 | 뜻 |  \n\n끝\n");
+    // the indentation at the start of a line is not taken loosely
+    writeFileSync(f, "def f():\n\treturn 1\n");
+    const indented = await call("edit_file", { path: f, old_string: "def f():\n    return 1", new_string: "def f():\n    return 2" });
+    assert.equal(indented.isError, true);
+    // where it parts from the file, with what cannot be seen written out
+    assert.ok(
+      indented.text.endsWith(
+        [
+          "The nearest place starts at line 1; line 2 is not the same.",
+          'The file has:     "\\treturn 1"',
+          'old_string has:   "    return 1"',
+          "Copy the file's text as it is there (read_file with offset and limit shows it), with its indentation and line breaks.",
+        ].join("\n"),
+      ),
+      indented.text,
+    );
+    assert.equal(readFileSync(f, "utf8"), "def f():\n\treturn 1\n");
+    writeFileSync(f, "alpha\nbeta gamma delta\nepsilon\n");
+    const wrong = await call("edit_file", { path: f, old_string: "beta gamma delta\nepsilom", new_string: "x" });
+    assert.match(wrong.text, /line 3 is not the same\.\nThe file has: {5}"epsilon"\nold_string has: {3}"epsilom"/);
+    // the same place twice, taken loosely: where
+    writeFileSync(f, "a  =  1\nb\na = 1\n");
+    assert.match((await call("edit_file", { path: f, old_string: "a = 1 ", new_string: "a = 2" })).text, /appears 2 times in .* \(taken loosely: spaces, curly quotes and the Unicode form\), at lines 1, 3\./);
   });
 
   it("runs bash, whatever $SHELL and /bin/sh are", { skip: WIN && "cmd.exe on Windows" }, async () => {

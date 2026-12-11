@@ -10,7 +10,7 @@ import { ToolListChangedNotificationSchema, type CallToolResult, type Tool } fro
 import { builtinTools, callBuiltin, systemNote } from "./builtin.ts";
 import type { Config, UpstreamConfig } from "./config.ts";
 import { hooksNote } from "./hooks.ts";
-import { message, oneLine, silent, type Logger } from "./log.ts";
+import { long, message, oneLine, short, silent, textLines, type Logger } from "./log.ts";
 import { instructionNote, type Own } from "./memory.ts";
 import { NAME, VERSION } from "./name.ts";
 import { workspaceFiles } from "./workspace.ts";
@@ -273,8 +273,15 @@ export class Hub {
       signal?.removeEventListener("abort", cancelled);
     }
     const ms = Date.now() - started;
-    if (result.isError) log.error(`${name} failed (${ms} ms): ${errorText(result)}`);
-    else log.info(`${name} done (${ms} ms): ${resultText(result)}`);
+    if (result.isError) {
+      log.error(`${name} failed (${ms} ms): ${errorText(result)}`);
+      // what the line above leaves out: the whole of why, and the arguments with their long strings (the request's
+      // line shows 120 characters of each), so that a failure can be understood from the log alone
+      const why = contentText(result);
+      if (why.length > ERROR_CHARS || why.includes("\n")) for (const line of textLines(why)) log.error(`  | ${line}`);
+      const given = long(args);
+      if (given !== short(args)) log.error(`  arguments: ${given}`);
+    } else log.info(`${name} done (${ms} ms): ${resultText(result)}`);
     return result;
   }
 
@@ -297,9 +304,12 @@ function contentText(result: CallToolResult): string {
   return parts.map((c) => (c.type === "text" ? c.text : `[${c.type}]`)).join(" ");
 }
 
-/** The text of an error result on one line, cut to 300 characters. */
+/** An error result on one line shows this much of it; the rest follows on lines of its own. */
+const ERROR_CHARS = 300;
+
+/** The text of an error result on one line, cut to ERROR_CHARS characters. */
 function errorText(result: CallToolResult): string {
-  return oneLine(contentText(result)) || "(no message)";
+  return oneLine(contentText(result), ERROR_CHARS) || "(no message)";
 }
 
 /** What a result says, for the log: its length and its start (a file read is not copied into the log). */
