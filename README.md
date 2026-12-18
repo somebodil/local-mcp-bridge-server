@@ -221,6 +221,10 @@ The lines say which clicks, keys and frames took long on the page and how much o
 - The extension runs a call as soon as Gemini writes it, unless you set that tool to *Ask* there (Gemini MCP Bridge 0.12.0 and later; before, every call waited for your **Run**). What Gemini writes can come from a web page or a document it read ("prompt injection"): set `run_command` and `edit_file` (and `write_file`, where it is there) to *Ask* in the extension unless you watch closely. `--no-shell` and `--no-files` turn the tools off on this side.
 - Your instruction files, and the names and descriptions of your skills, go to the maker of the AI. The server sends the instruction file of the AI's own folder and of the working folder, and the frontmatter of each `SKILL.md`, to the client, which puts them into the chat (see [above](#the-ais-own-folder-instructions-and-skills)). Keep in them only what you would paste into the chat yourself, or start the server with `--no-instruction-files`. The same goes for the hooks of `--hooks`: they go to the AI whole, whatever `--no-instruction-files` says.
 
+## Its first name
+
+Up to 0.6.0 this was the npm package `gemini-mcp-bridge-server`.
+
 ## Development
 
 ```bash
