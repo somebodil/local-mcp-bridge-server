@@ -497,7 +497,8 @@ describe("tools", () => {
     assert.ok(
       indented.text.endsWith(
         [
-          "The nearest place starts at line 1; line 2 is not the same.",
+          "The nearest place is lines 1-2. What differs:",
+          "Line 2 is not the same.",
           'The file has:     "\\treturn 1"',
           'old_string has:   "    return 1"',
           "Copy the file's text as it is there (read_file with offset and limit shows it), with its indentation and line breaks.",
@@ -508,10 +509,46 @@ describe("tools", () => {
     assert.equal(readFileSync(f, "utf8"), "def f():\n\treturn 1\n");
     writeFileSync(f, "alpha\nbeta gamma delta\nepsilon\n");
     const wrong = await call("edit_file", { path: f, old_string: "beta gamma delta\nepsilom", new_string: "x" });
-    assert.match(wrong.text, /line 3 is not the same\.\nThe file has: {5}"epsilon"\nold_string has: {3}"epsilom"/);
+    assert.match(wrong.text, /The nearest place is lines 2-3\. What differs:\nLine 3 is not the same\.\nThe file has: {5}"epsilon"\nold_string has: {3}"epsilom"/);
     // the same place twice, taken loosely: where
     writeFileSync(f, "a  =  1\nb\na = 1\n");
     assert.match((await call("edit_file", { path: f, old_string: "a = 1 ", new_string: "a = 2" })).text, /appears 2 times in .* \(taken loosely: spaces, curly quotes and the Unicode form\), at lines 1, 3\./);
+  });
+
+  it("says which lines old_string has too many or too few, and every place that differs", async () => {
+    const f = join(dir, "parts.md");
+    const section = ["#### Title", "", "- first item", "  - a detail of the first item, the longest line of them all", "- second item", "", "###### Next", "", "- third item"];
+    const file = ["intro", "", ...section, "", "end"];
+    writeFileSync(f, `${file.join("\n")}\n`);
+    const why = async (old: string[]) => {
+      const r = await call("edit_file", { path: f, old_string: old.join("\n"), new_string: "x" });
+      assert.equal(r.isError, true, r.text);
+      assert.equal(readFileSync(f, "utf8"), `${file.join("\n")}\n`);
+      return r.text.slice(r.text.indexOf("The nearest place"), r.text.indexOf("\nCopy the file's text"));
+    };
+    const without = (k: number) => section.filter((_, i) => i !== k);
+    const withLine = (k: number, line: string) => [...section.slice(0, k), line, ...section.slice(k)];
+    // a line too few or too many above the line the two are matched by: the title is not said to differ
+    assert.equal(await why(without(2)), 'The nearest place is lines 3-11. What differs:\nLine 5 of the file is not in old_string.\nThe file has:     "- first item"');
+    assert.equal(await why(without(1)), 'The nearest place is lines 3-11. What differs:\nLine 4 of the file is not in old_string.\nThe file has:     ""');
+    assert.equal(await why(withLine(3, "- made up")), 'The nearest place is lines 3-11. What differs:\nold_string has a line that the file does not have, before line 6 of the file.\nold_string has:   "- made up"');
+    // and below it, several of them
+    assert.equal(await why([...section.slice(0, 5), ...section.slice(7)]), 'The nearest place is lines 3-11. What differs:\nLines 9-10 of the file are not in old_string.\nThe file has:     "###### Next" ...');
+    // every difference at once, in the order of the file; what is only taken loosely is none
+    const both = section.map((l) => (l === "#### Title" ? "#### Titel" : l === "- second item" ? "- second  item" : l === "- third item" ? "- third thing" : l));
+    assert.equal(
+      await why([...both, "", "end"]),
+      'The nearest place is lines 3-13. What differs:\nLine 3 is not the same.\nThe file has:     "#### Title"\nold_string has:   "#### Titel"\nLine 11 is not the same.\nThe file has:     "- third item"\nold_string has:   "- third thing"',
+    );
+    // past the end of the file
+    assert.equal(await why(["- third item", "", "end", "more", "and more"]), "The nearest place is lines 11-13. What differs:\nold_string has 2 lines that the file does not have, after the last line of the file.\nold_string has:   \"more\" ...");
+    // little in common: the first few only
+    assert.match(await why([...["a", "b", "c", "d", "e"].map((c) => `- ${c} other`), section[3]]), /^The nearest place is around line 6, with more differences than these:\n(Line \d is not the same\.\n.*\n.*\n?){3}$/);
+    // a long old_string is told to go in parts
+    const long = Array.from({ length: 20 }, (_, i) => `line number ${i}`);
+    writeFileSync(f, long.join("\n"));
+    const r = await call("edit_file", { path: f, old_string: long.map((l, i) => (i === 7 ? "line" : l)).join("\n"), new_string: "x" });
+    assert.match(r.text, /Line 8 is not the same\.[^]* old_string has 20 lines, and one wrong line is enough to fail: change the part in several calls/);
   });
 
   it("runs bash, whatever $SHELL and /bin/sh are", { skip: WIN && "cmd.exe on Windows" }, async () => {

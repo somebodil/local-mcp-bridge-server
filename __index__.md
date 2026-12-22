@@ -9,7 +9,7 @@ type: meta
 
 ## 목록
 
-- `src/`: 서버 코드와 단위 테스트 (명령줄, HTTP, 도구, 넘겨주는 MCP 서버, hooks, 기억, 스킬, 로그).
+- `src/`: 서버 코드와 단위 테스트 (명령줄, HTTP, 도구, `edit_file`의 글 찾기, 넘겨주는 MCP 서버, hooks, 기억, 스킬, 로그).
 - `test/`: 시험에 쓰는 넘겨받는 쪽 MCP 서버 (`upstream.mjs`).
 - `scripts/`: 빌드와 smoke 시험.
 - `README.md`, `LICENSE`.

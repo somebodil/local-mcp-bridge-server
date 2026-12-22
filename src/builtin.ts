@@ -8,6 +8,7 @@ import { arch, homedir, platform, release, tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import { message, oneLine, shownPath, silent, type Logger } from "./log.ts";
+import { linesOf, loosePlaces, nearest, places } from "./match.ts";
 import { NAME } from "./name.ts";
 
 /** Characters of each of stdout and stderr in the result: this many of its start and as many of its end. */
@@ -80,9 +81,13 @@ const WORKSPACE = 'When the user says "the workspace" (in any language), they me
 
 /** read_file's lines come with their numbers, which edit_file's old_string must not carry. */
 const LINE_NUMBERS = "read_file shows each line as its number, a tab, then the line as it is: the number and the tab are not part of the file.";
+/** Lines of old_string at most, as the AI is told: one line wrong in it is enough to fail. A longer one is taken, and only told so when it fails. */
+const OLD_LINES = 10;
 const EDIT =
   "To change part of a file that exists, use edit_file: old_string is the text to replace, as the file has it (line breaks and indentation too, without read_file's numbers), " +
-  "and must appear once in the file; take in more lines around it until it does. Do not write the whole file again to change part of it.";
+  "and must appear once in the file; take in more lines around it until it does. " +
+  `Never put more than ${OLD_LINES} lines in old_string: one wrong character in it fails the whole call. Change a longer part (a whole section) with several edit_file calls in one reply, each for one paragraph, list or function. ` +
+  "Do not write the whole file again to change part of it.";
 const SAVED =
   `When the output of a run_command is over ${SAVE_FROM.toLocaleString("en-US")} characters, the whole of it (stdout and stderr as they came) is also saved to a file whose path the result gives, ` +
   `with its number of lines. Past ${OUTPUT_PART.toLocaleString("en-US")} characters, the result keeps that many of the start and of the end of stdout and of stderr, and says how much of the middle is cut: read what you need of the file with read_file (offset, limit) or grep, instead of running the command again.`;
@@ -306,13 +311,6 @@ async function readText(path: string, offset?: number, limit?: number): Promise<
   return text(from === 1 && to === lines.length ? numbered : `[lines ${from}-${to} of ${lines.length}]\n${numbered}`);
 }
 
-/** The lines of a text, without their ends (LF or CRLF): the newline that ends the last line does not start another one. */
-function linesOf(content: string): string[] {
-  const lines = content.split(/\r?\n/);
-  if (lines.length > 1 && lines.at(-1) === "") lines.pop();
-  return lines;
-}
-
 /** Lines `from` to `to` (from 1), each as its number, a tab and the line, as cat -n shows them. */
 function numberLines(lines: string[], from: number, to: number): string {
   const width = String(to).length;
@@ -324,132 +322,16 @@ function numberLines(lines: string[], from: number, to: number): string {
 /** A line as read_file shows it: Gemini copies the number into old_string now and then. */
 const NUMBERED = /^\s*\d+\t/;
 
-/** Where `find` is in `content`: the start and the end of each place, the places not overlapping. */
-function places(content: string, find: string): [number, number][] {
-  const out: [number, number][] = [];
-  for (let i = content.indexOf(find); i >= 0; i = content.indexOf(find, i + find.length)) out.push([i, i + find.length]);
-  return out;
-}
-
-/** Spaces that look the same as one, or nothing: the AI writes a space for each, as it does for a run of them. */
-const SPACE = /[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]/;
-/** Curly quotes: the AI writes them straight now and then, and the other way. */
-const QUOTES: Record<string, string> = { "\u2018": "'", "\u2019": "'", "\u201a": "'", "\u201b": "'", "\u201c": '"', "\u201d": '"', "\u201e": '"', "\u201f": '"' };
-/** What follows a character and belongs to it: combining marks, and the vowels and finals of Hangul written as jamo. */
-const BELONGS = /[\p{M}\u1160-\u11ff]/u;
-
-/**
- * A text as edit_file compares it when old_string is not in the file as written: each character with what belongs
- * to it in one Unicode form (NFC: Hangul as syllables), curly quotes straight, a run of spaces and tabs inside a line
- * as one space, none at the end of a line, no CR before a line break. The indentation at the start of a line stays as
- * it is (in code it means something). The character `i` comes from `s` from `map[i]` to `ends[i]`.
- */
-function loose(s: string): { text: string; map: number[]; ends: number[] } {
-  let text = "";
-  const map: number[] = [];
-  const ends: number[] = [];
-  const lineEnd = (j: number) => j >= s.length || s[j] === "\n" || (s[j] === "\r" && s[j + 1] === "\n");
-  for (let i = 0; i < s.length; ) {
-    if (s[i] === "\r" && s[i + 1] === "\n") {
-      i++;
-      continue;
-    }
-    if (SPACE.test(s[i])) {
-      let j = i;
-      while (j < s.length && SPACE.test(s[j])) j++;
-      if (lineEnd(j)) {
-        // spaces at the end of a line are nothing
-      } else if (i === 0 || s[i - 1] === "\n") {
-        for (let k = i; k < j; k++) {
-          text += s[k];
-          map.push(k);
-          ends.push(k + 1);
-        }
-      } else {
-        text += " ";
-        map.push(i);
-        ends.push(j);
-      }
-      i = j;
-      continue;
-    }
-    let j = i + ((s.codePointAt(i) ?? 0) > 0xffff ? 2 : 1);
-    while (j < s.length && BELONGS.test(s[j])) j++;
-    const part = (QUOTES[s[i]] ?? s[i]) + s.slice(i + 1, j);
-    for (const c of part.normalize("NFC").split("")) {
-      text += c;
-      map.push(i);
-      ends.push(j);
-    }
-    i = j;
-  }
-  return { text, map, ends };
-}
-
-/** The places of `old` in `content` with both taken loosely (loose), as places in `content` as it is. */
-function loosePlaces(content: string, old: string): [number, number][] {
-  const want = loose(old).text;
-  if (!want.trim()) return [];
-  const c = loose(content);
-  // what was not matched stays: the spaces after the last character matched, the line break
-  return places(c.text, want).map(([a, b]) => [c.map[a], c.ends[b - 1]]);
-}
-
-/** Characters a reader cannot see, written out: what makes two lines that look the same differ. */
-const UNSEEN = /[\t\r\u0000-\u0008\u000b-\u001f\u007f-\u00a0\u1680\u2000-\u200f\u2028-\u202f\u205f-\u2064\u3000\ufeff]/g;
-const shown = (s: string) => `"${s.replace(UNSEEN, (c) => (c === "\t" ? "\\t" : c === "\r" ? "\\r" : `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`))}"`;
-
-/** Around position `at` of a line: at most 120 characters on each side. */
-const around = (s: string, at: number) => `${at > 120 ? "\u2026" : ""}${s.slice(Math.max(0, at - 120), at + 120)}${at + 120 < s.length ? "\u2026" : ""}`;
-
-/**
- * Where old_string comes nearest to the file, when it is not there even loosely: the line it seems to start at,
- * and the first of its lines that differs, as the file has it and as old_string has it, around where they part.
- * Found by the longest line of old_string that is in one line of the file only (taken loosely); "" without one.
- */
-function nearest(content: string, old: string): string {
-  const lines = linesOf(content);
-  const want = old.replace(/\r\n/g, "\n").split("\n");
-  const keys = lines.map((l) => loose(l).text.trim());
-  const anchors = want
-    .map((l, k) => ({ k, key: loose(l).text.trim() }))
-    .filter((a) => a.key.length >= 3)
-    .sort((a, b) => b.key.length - a.key.length)
-    .slice(0, 20);
-  for (const { k, key } of anchors) {
-    const hits: number[] = [];
-    for (let i = 0; i < keys.length && hits.length < 2; i++) if (keys[i].includes(key)) hits.push(i);
-    if (hits.length !== 1 || hits[0] < k) continue;
-    const start = hits[0] - k;
-    for (let j = 0; j < want.length; j++) {
-      const has = lines[start + j];
-      const w = want[j];
-      if (has === undefined) return `It seems to start at line ${start + 1}, but the file ends at line ${lines.length}, before the last ${want.length - j} lines of old_string.`;
-      const one = want.length === 1;
-      const same = one ? has.includes(w) : j === 0 ? has.endsWith(w) : j === want.length - 1 ? has.startsWith(w) : has === w;
-      if (same) continue;
-      // where the two part: the first line of old_string may start inside the file's line
-      const offset = j === 0 ? Math.max(0, has.indexOf(w.slice(0, 8))) : 0;
-      let d = 0;
-      while (d < w.length && has[offset + d] === w[d]) d++;
-      return (
-        `The nearest place starts at line ${start + 1}; line ${start + j + 1} is not the same.\n` +
-        `The file has:     ${shown(around(has, offset + d))}\n` +
-        `old_string has:   ${shown(around(w, d))}`
-      );
-    }
-  }
-  return "";
-}
-
 /** Why old_string is not in the file, with what to do. */
 function notThere(path: string, content: string, old: string): string {
-  if (old.split("\n").some((l) => NUMBERED.test(l)))
+  const lines = linesOf(old);
+  if (lines.some((l) => NUMBERED.test(l)))
     return `"old_string" is not in ${path}. It seems to carry read_file's line numbers: leave out the number and the tab in front of each line.`;
   const near = nearest(content, old);
   return (
     `"old_string" is not in ${path}, not even with spaces, curly quotes and the Unicode form taken loosely. ` +
-    (near ? `${near}\nCopy the file's text as it is there (read_file with offset and limit shows it), with its indentation and line breaks.` : "Read that part of the file again (read_file with offset and limit) and copy it exactly, with its indentation and line breaks.")
+    (near ? `${near}\nCopy the file's text as it is there (read_file with offset and limit shows it), with its indentation and line breaks.` : "Read that part of the file again (read_file with offset and limit) and copy it exactly, with its indentation and line breaks.") +
+    (lines.length > OLD_LINES ? ` old_string has ${lines.length} lines, and one wrong line is enough to fail: change the part in several calls, each with at most ${OLD_LINES} lines.` : "")
   );
 }
 
