@@ -9,8 +9,9 @@
 // file is taken once.
 //
 // The files go to the AI of a chat page, that is to its maker's servers, so an import reaches only into the folder
-// the first file is in (links followed): GEMINI.md of a project someone else wrote must not pull in a key from the
-// home folder.
+// the first file is in, and the project's file itself is taken only where it is in the working folder (links
+// followed): GEMINI.md of a project someone else wrote must not pull in a key from the home folder, nor be a link
+// to one.
 
 import { statSync } from "node:fs";
 import { readFile, realpath, stat } from "node:fs/promises";
@@ -19,6 +20,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import type { Nodes } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { message } from "./log.ts";
+import { CONTROL, inside, optionPath } from "./paths.ts";
 import { skillFolders, skillsIndex, skillsThere } from "./skills.ts";
 
 /** The AI's own folder (absolute) and the name of its instruction file: --home and --instructions. */
@@ -34,7 +36,7 @@ export interface Own {
 export function ownFolder(value: string, home = homedir()): string {
   const s = value.trim();
   if (!s) throw new Error("--home must not be empty");
-  const dir = s === "~" ? home : s.startsWith("~/") || s.startsWith("~\\") ? resolve(home, s.slice(2)) : resolve(home, s);
+  const dir = optionPath(s, home, home);
   let isDir: boolean;
   try {
     isDir = statSync(dir).isDirectory();
@@ -48,11 +50,12 @@ export function ownFolder(value: string, home = homedir()): string {
 /** The name --instructions gives: of a file, as GEMINI.md, not a path. */
 export function instructionName(value: string): string {
   const s = value.trim();
-  if (!s || s === "." || s === ".." || /[\\/]/.test(s) || /[\u0000-\u001f\u007f]/.test(s)) {
+  if (!s || s === "." || s === ".." || /[\\/]/.test(s) || CONTROL.test(s)) {
     throw new Error(`--instructions takes the name of a file, as GEMINI.md, not ${JSON.stringify(value)}`);
   }
   return s;
 }
+
 /** Imports inside imports are read this deep; deeper, the @path stays as written. */
 const MAX_DEPTH = 5;
 /** An instruction file, with what it imports, longer than this is only named: the AI reads it with the tools. */
@@ -95,9 +98,6 @@ export function findImports(content: string): { start: number; end: number; path
   const code = codeRegions(content);
   return found.filter(({ start }) => !code.some(([a, b]) => start >= a && start < b));
 }
-
-/** `path` is `dir` or in it. */
-const inside = (dir: string, path: string) => path === dir || path.startsWith(dir.endsWith(sep) ? dir : dir + sep);
 
 /** A text file's content, or why it is not one. */
 export async function readText(path: string): Promise<{ text: string } | { error: string }> {
@@ -156,10 +156,13 @@ async function withImports(content: string, base: string, root: string, seen: Se
   return out + content.slice(at);
 }
 
-/** An instruction file with what it imports; undefined when it is not there, cannot be read or is empty. */
-export async function instructionFile(path: string): Promise<string | undefined> {
+/**
+ * An instruction file with what it imports; undefined when it is not there, cannot be read or is empty, or is not in
+ * the folder `within`, links followed.
+ */
+export async function instructionFile(path: string, within?: string): Promise<string | undefined> {
   const real = await realpath(path).catch(() => null);
-  if (real === null) return undefined;
+  if (real === null || (within !== undefined && !inside(await realpath(within), real))) return undefined;
   const got = await readText(real);
   if ("error" in got || !got.text.trim()) return undefined;
   const root = dirname(real);
@@ -178,6 +181,9 @@ export function fenced(text: string, language = ""): string[] {
   const fence = "`".repeat(Math.max(3, ...(body.match(/`+/g) ?? []).map((run) => run.length + 1)));
   return [`${fence}${language}`, body, fence];
 }
+
+/** The project's instruction file: only one that is in the working folder, as its skills (skills.ts). */
+const projectFile = (work: string, own: Own) => instructionFile(join(work, own.file), work);
 
 /**
  * What the AI is told about its instructions and skills: where its own folder `own` and the project's are, the two
@@ -203,7 +209,7 @@ export async function instructionNote(work: string, own: Own, files = true, home
     }
     lines.push(`${intro} Follow them:`, `${name}:`, ...fenced(text, "markdown"));
   };
-  const [ownText, projectText, skills] = await Promise.all([instructionFile(mineFile), instructionFile(project), skillsThere(own.dir, work)]);
+  const [ownText, projectText, skills] = await Promise.all([instructionFile(mineFile), projectFile(work, own), skillsThere(own.dir, work)]);
   show(ownName, ownText, `Your standing instructions, from ${ownName} as it is now.`);
   // started in the AI's own folder: the two are one file
   const same = (await realpath(mineFile).catch(() => mineFile)) === (await realpath(project).catch(() => project));
@@ -215,7 +221,10 @@ export async function instructionNote(work: string, own: Own, files = true, home
 
 /** Which of the two instruction files are there now, for the lines the server prints when it starts. */
 export async function instructionFilesThere(work: string, own: Own): Promise<string[]> {
+  const mineFile = join(own.dir, own.file);
+  const project = join(work, own.file);
   const found: string[] = [];
-  for (const path of new Set([join(own.dir, own.file), join(work, own.file)])) if ((await instructionFile(path)) !== undefined) found.push(path);
+  if ((await instructionFile(mineFile)) !== undefined) found.push(mineFile);
+  if (project !== mineFile && (await projectFile(work, own)) !== undefined) found.push(project);
   return found;
 }

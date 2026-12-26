@@ -7,16 +7,15 @@
 import { statSync } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { extname, join, resolve } from "node:path";
+import { extname, join } from "node:path";
 import { message } from "./log.ts";
 import { fenced, readText, short } from "./memory.ts";
+import { CONTROL, optionPath } from "./paths.ts";
 
 /** The hooks shown, all together, at most this long: the ones past it are only named, for the AI to read. */
 export const HOOKS_CHARS = 20_000;
 /** The files of a folder taken at most. */
 const MAX_FILES = 50;
-
-const CONTROL = /[\u0000-\u001f\u007f]/;
 
 /** The language of a fence, by the file's extension. */
 const LANGUAGES: Record<string, string> = {
@@ -53,7 +52,7 @@ const RULE =
 export function hooksPath(value: string, work: string, home = homedir()): string {
   const s = value.trim();
   if (!s) throw new Error("--hooks must not be empty");
-  const path = s === "~" ? home : s.startsWith("~/") || s.startsWith("~\\") ? resolve(home, s.slice(2)) : resolve(work, s);
+  const path = optionPath(s, work, home);
   let info;
   try {
     info = statSync(path);
@@ -68,7 +67,7 @@ export function hooksPath(value: string, work: string, home = homedir()): string
  * The hooks at `path` now: the file, or the files of the folder by name (hidden ones and folders left out, links
  * followed), at most MAX_FILES of them; `more`, how many past those. Throws when `path` cannot be read.
  */
-export async function hookFiles(path: string): Promise<{ folder: boolean; files: string[]; more: number }> {
+async function hookFiles(path: string): Promise<{ folder: boolean; files: string[]; more: number }> {
   if (!(await stat(path)).isDirectory()) return { folder: false, files: [path], more: 0 };
   const files: string[] = [];
   for (const name of (await readdir(path)).filter((n) => !n.startsWith(".") && !CONTROL.test(n)).sort()) {
@@ -81,8 +80,8 @@ export async function hookFiles(path: string): Promise<{ folder: boolean; files:
 /**
  * What the AI is told about the hooks at `path`: that they hold for each of its tool calls though nothing runs them,
  * and the hooks themselves as they are now, each named and in a fence. Nothing when there are none (no files, or
- * empty ones); when
- * `path` cannot be read, that it cannot, and to ask before each call that changes anything.
+ * empty ones);
+ * when `path` cannot be read, that it cannot, and to ask before each call that changes anything.
  */
 export async function hooksNote(path: string, home = homedir()): Promise<string> {
   const name = short(path, home);

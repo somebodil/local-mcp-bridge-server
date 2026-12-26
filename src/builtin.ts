@@ -1,5 +1,6 @@
 // The tools the server has by itself: a shell and the file system of this computer.
 
+import { isUtf8 } from "node:buffer";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { accessSync, constants, createWriteStream, mkdirSync, type WriteStream } from "node:fs";
@@ -7,7 +8,7 @@ import { appendFile, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } fr
 import { arch, homedir, platform, release, tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
-import { message, oneLine, shownPath, silent, type Logger } from "./log.ts";
+import { message, oneLine, printable, silent, type Logger } from "./log.ts";
 import { linesOf, loosePlaces, nearest, places } from "./match.ts";
 import { NAME } from "./name.ts";
 
@@ -251,28 +252,29 @@ export async function callBuiltin(name: string, args: Record<string, unknown>, w
         const path = resolvePath(required(args, "path"), work);
         const offset = int(args.offset);
         const limit = int(args.limit);
-        log.info(`reading ${shownPath(path)}${offset !== undefined || limit !== undefined ? ` (offset ${offset ?? 1}, limit ${limit ?? "none"})` : ""}`);
+        log.info(`reading ${printable(path)}${offset !== undefined || limit !== undefined ? ` (offset ${offset ?? 1}, limit ${limit ?? "none"})` : ""}`);
         return await readText(path, offset, limit);
       }
       case "edit_file": {
         const path = resolvePath(required(args, "path"), work);
-        log.info(`editing ${shownPath(path)}`);
-        return await editText(path, required(args, "old_string"), required(args, "new_string"), yes(args.replace_all));
+        log.info(`editing ${printable(path)}`);
+        const [old, replacement] = [required(args, "old_string"), required(args, "new_string")];
+        return await inTurn(path, () => editText(path, old, replacement, yes(args.replace_all)));
       }
       case "write_file": {
         const path = resolvePath(required(args, "path"), work);
         const content = required(args, "content");
         const append = args.append === true;
         const bytes = Buffer.byteLength(content);
-        log.info(`creating the folders of ${shownPath(path)} if missing`);
+        log.info(`creating the folders of ${printable(path)} if missing`);
         await mkdir(dirname(path), { recursive: true });
-        log.info(`${append ? "appending" : "writing"} ${bytes} bytes to ${shownPath(path)}`);
+        log.info(`${append ? "appending" : "writing"} ${bytes} bytes to ${printable(path)}`);
         await (append ? appendFile : writeFile)(path, content);
         return text(`${append ? "Added" : "Wrote"} ${bytes} bytes to ${path}.`);
       }
       case "list_directory": {
         const path = resolvePath(required(args, "path"), work);
-        log.info(`listing ${shownPath(path)}`);
+        log.info(`listing ${printable(path)}`);
         return await listDirectory(path);
       }
       default:
@@ -285,9 +287,10 @@ export async function callBuiltin(name: string, args: Record<string, unknown>, w
 
 /**
  * The text of a regular file of at most READ_LIMIT bytes with no NUL in its first 8 KiB, or the error result that
- * says why it is none: `folder` is what is said of a folder, `notDone` what is not done to a larger file.
+ * says why it is none: `folder` is what is said of a folder, `notDone` what is not done to a larger file. `toWrite`:
+ * it is written back, so bytes that are no UTF-8 (a file in EUC-KR or Latin-1) are refused: they would be lost.
  */
-async function loadText(path: string, folder: string, notDone: string): Promise<string | CallToolResult> {
+async function loadText(path: string, folder: string, notDone: string, toWrite = false): Promise<string | CallToolResult> {
   const info = await stat(path);
   if (info.isDirectory()) return text(folder, true);
   // a FIFO or a device has no size and may never end
@@ -295,6 +298,7 @@ async function loadText(path: string, folder: string, notDone: string): Promise<
   if (info.size > READ_LIMIT) return text(`${path} has ${info.size} bytes; files over ${READ_LIMIT} bytes are not ${notDone}`, true);
   const buf = await readFile(path);
   if (buf.subarray(0, 8192).includes(0)) return text(`${path} is a binary file (${info.size} bytes).`, true);
+  if (toWrite && !isUtf8(buf)) return text(`${path} is not UTF-8 text: edited here, its other characters would be lost. Change it with a program that knows its encoding.`, true);
   return buf.toString("utf8");
 }
 
@@ -335,6 +339,20 @@ function notThere(path: string, content: string, old: string): string {
   );
 }
 
+/** The last edit of each file that is being edited. */
+const edits = new Map<string, Promise<CallToolResult>>();
+
+/** Runs an edit once those of the same file before it are done: two at once would each write the file without the other's change. */
+async function inTurn(path: string, edit: () => Promise<CallToolResult>): Promise<CallToolResult> {
+  const mine = (edits.get(path) ?? Promise.resolve()).then(edit, edit);
+  edits.set(path, mine);
+  try {
+    return await mine;
+  } finally {
+    if (edits.get(path) === mine) edits.delete(path);
+  }
+}
+
 /**
  * Replaces old_string with new_string in a text file: once, where it appears once, or everywhere with `all`. A
  * file with CRLF line ends takes old_string and new_string with LF ends too (Gemini writes LF). When old_string is
@@ -344,7 +362,7 @@ function notThere(path: string, content: string, old: string): string {
 async function editText(path: string, old: string, replacement: string, all: boolean): Promise<CallToolResult> {
   if (!old) return text('"old_string" is empty. To write a new file, use run_command with a here-document (or write_file, where there is one).', true);
   if (old === replacement) return text('"old_string" and "new_string" are the same: nothing to change.', true);
-  const content = await loadText(path, `${path} is a folder.`, "edited.");
+  const content = await loadText(path, `${path} is a folder.`, "edited.", true);
   if (typeof content !== "string") return content;
   let at = places(content, old);
   let put = replacement;
@@ -579,7 +597,7 @@ async function runCommand(command: string, dir: string, timeoutSec: number, sign
   if (!(await stat(dir).catch(() => null))?.isDirectory()) return text(`The folder ${dir} does not exist.`, true);
   if (signal?.aborted) return text("Cancelled before it started.", true);
   const limitMs = Math.min(MAX_TIMEOUT_SEC, Math.max(1, timeoutSec)) * 1000;
-  log.info(`running with ${SHELL} in ${shownPath(dir)}, time limit ${limitMs / 1000} s: ${oneLine(command, 200)}`);
+  log.info(`running with ${SHELL} in ${printable(dir)}, time limit ${limitMs / 1000} s: ${oneLine(command, 200)}`);
   const bytes = Buffer.byteLength(command);
   const script = !WIN && bytes > ARG_BYTES ? join(await mkdtemp(join(tmpdir(), "gmb-command-")), "command.sh") : undefined;
   if (script) {

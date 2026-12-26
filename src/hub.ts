@@ -5,12 +5,12 @@ import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ToolListChangedNotificationSchema, type CallToolResult, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import { builtinTools, callBuiltin, systemNote } from "./builtin.ts";
 import type { Config, UpstreamConfig } from "./config.ts";
 import { hooksNote } from "./hooks.ts";
-import { long, message, oneLine, short, silent, textLines, type Logger } from "./log.ts";
+import { long, message, oneLine, printable, short, silent, textLines, type Logger } from "./log.ts";
 import { instructionNote, type Own } from "./memory.ts";
 import { NAME, VERSION } from "./name.ts";
 import { workspaceFiles } from "./workspace.ts";
@@ -28,6 +28,9 @@ const START_WAIT_MS = 5_000;
 const QUICK_TOOL_WARN_MS = 5_000;
 /** A command or a pass-through tool still running is said every so often, with the last thing it did. */
 const LONG_CALL_NOTE_MS = 30_000;
+
+/** The connection to an HTTP server is of no more use: fetch cannot reach it, or (404, some say 400) it was restarted and no longer knows the session. */
+const lost = (e: unknown) => e instanceof TypeError || (e instanceof StreamableHTTPError && (e.code === 404 || e.code === 400));
 
 class Upstream {
   readonly name: string;
@@ -126,7 +129,14 @@ class Upstream {
   async call(tool: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<CallToolResult> {
     await this.ensure();
     if (!this.client) throw new Error(`The MCP server "${this.name}" is not running: ${this.error || "starting"}`);
-    return (await this.client.callTool({ name: tool, arguments: args }, undefined, { timeout: CALL_TIMEOUT_MS, resetTimeoutOnProgress: true, signal })) as CallToolResult;
+    const client = this.client;
+    try {
+      return (await client.callTool({ name: tool, arguments: args }, undefined, { timeout: CALL_TIMEOUT_MS, resetTimeoutOnProgress: true, signal })) as CallToolResult;
+    } catch (e) {
+      // the end of a stdio server closes its connection; that of an HTTP one shows only here
+      if (!signal?.aborted && lost(e)) await client.close();
+      throw e;
+    }
   }
 
   async close(): Promise<void> {
@@ -256,12 +266,13 @@ export class Hub {
       error: log.error,
     };
     const quick = name !== "run_command" && this.builtinNames.has(name);
+    const shown = printable(name);
     const tick = setInterval(
-      () => (quick ? log.warn : log.info)(`${name} still running after ${Math.round((Date.now() - started) / 1000)} s (last step: ${last})`),
+      () => (quick ? log.warn : log.info)(`${shown} still running after ${Math.round((Date.now() - started) / 1000)} s (last step: ${last})`),
       quick ? QUICK_TOOL_WARN_MS : LONG_CALL_NOTE_MS,
     );
     tick.unref();
-    const cancelled = () => log.warn(`${name}: the extension gave up on the call or closed the connection after ${Date.now() - started} ms; it is stopped`);
+    const cancelled = () => log.warn(`${shown}: the extension gave up on the call or closed the connection after ${Date.now() - started} ms; it is stopped`);
     signal?.addEventListener("abort", cancelled, { once: true });
     let result: CallToolResult;
     try {
@@ -274,14 +285,14 @@ export class Hub {
     }
     const ms = Date.now() - started;
     if (result.isError) {
-      log.error(`${name} failed (${ms} ms): ${errorText(result)}`);
+      log.error(`${shown} failed (${ms} ms): ${errorText(result)}`);
       // what the line above leaves out: the whole of why, and the arguments with their long strings (the request's
       // line shows 120 characters of each), so that a failure can be understood from the log alone
       const why = contentText(result);
       if (why.length > ERROR_CHARS || why.includes("\n")) for (const line of textLines(why)) log.error(`  | ${line}`);
       const given = long(args);
       if (given !== short(args)) log.error(`  arguments: ${given}`);
-    } else log.info(`${name} done (${ms} ms): ${resultText(result)}`);
+    } else log.info(`${shown} done (${ms} ms): ${resultText(result)}`);
     return result;
   }
 

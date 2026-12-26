@@ -74,8 +74,8 @@ export function textLines(s: string, max = 4000): string[] {
   return t.split(/\r?\n/).map((l) => l.replace(UNSAFE, written));
 }
 
-/** A path as a log line shows it: its control and direction characters as spaces, and nothing else changed. */
-export const shownPath = (p: string): string => p.replace(UNSAFE, " ");
+/** What came from outside (a path, a name) as a log line shows it: control and direction characters as spaces, nothing else changed. */
+export const printable = (p: string): string => p.replace(UNSAFE, " ");
 
 export const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 /** The same with where it happened, for a failure of the server's own. */

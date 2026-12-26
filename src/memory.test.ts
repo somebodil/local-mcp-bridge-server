@@ -144,6 +144,24 @@ describe("what the AI is told about its own folder", () => {
     assert.match(await instructionNote(work, gem(home), true, home), /GEMINI\.md:\n````markdown\nExample:\n```bash\nls\n````\n/);
   });
 
+  it("takes the project's file only where it is in the working folder, links followed", { skip: WIN && "links need rights on Windows" }, async () => {
+    const home = join(dir, "home8");
+    const work = join(dir, "work8");
+    const mine = write("home8/.gemini/GEMINI.md", "Mine.\n");
+    write("home8/key", "the key");
+    write("work8/docs/rules.md", "Rules.\n");
+    symlinkSync(join(home, "key"), join(work, "GEMINI.md"));
+    assert.ok(!(await instructionNote(work, gem(home), true, home)).includes("the key"));
+    assert.deepEqual(await instructionFilesThere(work, gem(home)), [mine]);
+    rmSync(join(work, "GEMINI.md"));
+    symlinkSync(join(work, "docs", "rules.md"), join(work, "GEMINI.md"));
+    assert.match(await instructionNote(work, gem(home), true, home), /\nGEMINI\.md in the working folder:\n```markdown\nRules\.\n```$/);
+    // the AI's own may be a link to anywhere: the user made it
+    rmSync(mine);
+    symlinkSync(join(work, "docs", "rules.md"), mine);
+    assert.match(await instructionNote(join(dir, "nowhere8"), gem(home), true, home), /\nRules\.\n/);
+  });
+
   it("only names a file that is too long with what it imports, and gives one file once", async () => {
     const home = join(dir, "home2");
     write("home2/.gemini/GEMINI.md", `@./big.md\n`);

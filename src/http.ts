@@ -19,7 +19,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { Hub } from "./hub.ts";
-import { message, oneLine, short, silent, stackOf, tagged, type Logger } from "./log.ts";
+import { message, oneLine, printable, short, silent, stackOf, tagged, type Logger } from "./log.ts";
 import { NAME, VERSION } from "./name.ts";
 import { appendPerf, cleanLines, PERF_BODY_LIMIT } from "./perf.ts";
 
@@ -184,10 +184,10 @@ async function mcpRequest(hub: Hub, req: IncomingMessage, res: ServerResponse, l
   try {
     parsed = JSON.parse(body);
   } catch (e) {
-    log.error(`the body is not JSON (${message(e)}): ${oneLine(body, 200)}`);
+    log.error(`the body is not JSON (${oneLine(message(e))}): ${oneLine(body, 200)}`);
     return replyRpcError(res, 400, -32700, "Parse error: Invalid JSON");
   }
-  log.info(`← ${describe(parsed)} · ${Buffer.byteLength(body)} bytes from ${from(req)}`);
+  log.info(`← ${printable(describe(parsed))} · ${Buffer.byteLength(body)} bytes from ${from(req)}`);
   const sent = watchReply(res);
   const hello = helloIn(parsed);
   const server = mcpServerFor(hub, log, hello ? await hub.instructions(takes(hello)) : undefined);
@@ -251,12 +251,12 @@ export function listen(hub: Hub, opts: ListenOptions): Promise<HttpServer> {
       const perfFile = path === "/perf" ? opts.perfLog : undefined;
       if (path !== "/mcp" && perfFile === undefined) {
         if (path === "/" && req.method === "GET") return reply(res, 200, `${NAME} ${VERSION} is running. MCP endpoint: /mcp\n`);
-        log.warn(`${req.method} ${path} from ${from(req)}: not found`);
+        log.warn(`${req.method} ${printable(path)} from ${from(req)}: not found`);
         return reply(res, 404, "Not found");
       }
       const refused = checkRequest(req, opts.token);
       if (refused) {
-        log.warn(`refused ${req.method} ${path} from ${from(req)} (origin ${req.headers.origin ?? "none"}): ${refused.message}`);
+        log.warn(`refused ${req.method} ${path} from ${from(req)} (origin ${printable(req.headers.origin ?? "none")}): ${refused.message}`);
         return reply(res, refused.status, refused.message);
       }
       if (req.method !== "POST") {

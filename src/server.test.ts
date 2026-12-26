@@ -1,19 +1,22 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
-import { request, type Server as HttpServer } from "node:http";
+import { createServer, request, type Server as HttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join, parse } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { RUNS_BASH } from "./builtin.ts";
 import { loadConfig, type Config } from "./config.ts";
 import { listen } from "./http.ts";
 import { Hub } from "./hub.ts";
-import { consoleLogger, oneLine, short, stamp, type Logger } from "./log.ts";
+import { consoleLogger, oneLine, short, stamp, UNSAFE, type Logger } from "./log.ts";
 import { VERSION } from "./name.ts";
 import { appendPerf, cleanLines } from "./perf.ts";
 import { workspaceFiles } from "./workspace.ts";
@@ -478,6 +481,26 @@ describe("tools", () => {
     assert.equal((await call("read_file", { path: f })).text, "1\tx\n2\ty2\n3\ty3\n4\tz");
   });
 
+  it("makes every one of several edits of a file sent at once", async () => {
+    const f = join(dir, "at-once.txt");
+    const n = Array.from({ length: 10 }, (_, i) => i);
+    writeFileSync(f, n.map((i) => `k${i} = 0\n`).join(""));
+    const results = await Promise.all(n.map((i) => call("edit_file", { path: f, old_string: `k${i} = 0`, new_string: `k${i} = 1` })));
+    assert.ok(results.every((r) => !r.isError));
+    assert.equal(readFileSync(f, "utf8"), n.map((i) => `k${i} = 1\n`).join(""));
+  });
+
+  it("does not edit a file that is not UTF-8: what it cannot read would be lost", async () => {
+    const f = join(dir, "euc-kr.txt");
+    // "한글" in EUC-KR, then ASCII
+    const bytes = Buffer.from([0xc7, 0xd1, 0xb1, 0xdb, 0x0a, 0x61, 0x3d, 0x31, 0x0a]);
+    writeFileSync(f, bytes);
+    const r = await call("edit_file", { path: f, old_string: "a=1", new_string: "a=2" });
+    assert.equal(r.isError, true);
+    assert.match(r.text, /euc-kr\.txt is not UTF-8 text: /);
+    assert.deepEqual(readFileSync(f), bytes);
+  });
+
   it("finds old_string loosely when it is not there as written, and says where it parts from the file when not even so", async () => {
     const f = join(dir, "loose.md");
     const NBSP = String.fromCharCode(0xa0);
@@ -699,6 +722,40 @@ describe("hard cases", () => {
       remote.close();
     }
   });
+
+  it("connects again to a Streamable HTTP server that was restarted and no longer knows the session", async () => {
+    for (const unknown of [404, 400]) {
+      const sessions = new Map<string, StreamableHTTPServerTransport>();
+      const remote = createServer((req, res) => {
+        void (async () => {
+          const id = req.headers["mcp-session-id"];
+          let transport = sessions.get(String(id));
+          if (!transport) {
+            if (id) return void res.writeHead(unknown).end("no such session");
+            const made = new StreamableHTTPServerTransport({ sessionIdGenerator: randomUUID, onsessioninitialized: (s) => void sessions.set(s, made) });
+            const server = new McpServer({ name: "remote", version: "1.0.0" });
+            server.registerTool("hi", {}, () => ({ content: [{ type: "text", text: "hello" }] }));
+            await server.connect(made);
+            transport = made;
+          }
+          await transport.handleRequest(req, res);
+        })();
+      });
+      await new Promise<void>((r) => remote.listen(0, "127.0.0.1", r));
+      try {
+        await withHub(config({ mcpServers: { remote: { url: `http://127.0.0.1:${(remote.address() as AddressInfo).port}/mcp` } } }), async (h) => {
+          assert.equal(textOf(await h.callTool("remote__hi", {})), "hello");
+          sessions.clear();
+          assert.match(textOf(await h.callTool("remote__hi", {})), /no such session/);
+          await new Promise((r) => setTimeout(r, 400));
+          assert.equal(textOf(await h.callTool("remote__hi", {})), "hello", String(unknown));
+        });
+      } finally {
+        remote.closeAllConnections();
+        remote.close();
+      }
+    }
+  });
 });
 
 describe("the log", () => {
@@ -754,18 +811,26 @@ describe("the log", () => {
       await fetch(to, { method: "POST", headers: { authorization: "Bearer wrong" }, body: "x" });
       assert.match(of(5)[0] ?? "", /^WARN #5 refused POST \/mcp from 127\.0\.0\.1 \(origin none\): Missing or wrong token$/);
 
+      // a name, an origin and a broken body cannot make lines of their own, nor act on the terminal
+      await post(rpc("tools/call", { name: "x\nfake\u001b[2J", arguments: {} }));
+      await post("\n\u001b[2J");
+      await fetch(to, { method: "POST", headers: { origin: "http://\u009b2J" }, body: "x" });
+      assert.match(of(6).join("\n"), /ERROR #6 x fake \[2J failed/);
+      assert.equal(lines.filter((l) => l.search(UNSAFE) >= 0 || !/^(INFO|WARN|ERROR) #/.test(l)).join("\n"), "");
+      assert.match(of(8)[0] ?? "", /origin http:\/\/ 2J\): Origin not allowed$/);
+
       // the extension gives up while a command runs: the command is stopped, and the reply had nowhere to go
       const ctrl = new AbortController();
       const long = post(rpc("tools/call", { name: "run_command", arguments: { command: node("setTimeout(function(){},10000)") } }), ctrl.signal);
       setTimeout(() => ctrl.abort(), 500);
       await assert.rejects(long);
       const until = Date.now() + 5000;
-      while (!of(6).some((l) => l.includes("run_command failed")) && Date.now() < until) await new Promise((r) => setTimeout(r, 50));
-      const six = of(6).join("\n");
-      assert.match(six, /ERROR #6 the connection closed after N ms, before the reply was sent/);
-      assert.match(six, /WARN #6 run_command: the extension gave up on the call or closed the connection after N ms; it is stopped/);
-      assert.match(six, /WARN #6 cancelled: stopping process/);
-      assert.match(six, /ERROR #6 run_command failed \(N ms\): Stopped: the call was cancelled/);
+      while (!of(9).some((l) => l.includes("run_command failed")) && Date.now() < until) await new Promise((r) => setTimeout(r, 50));
+      const nine = of(9).join("\n");
+      assert.match(nine, /ERROR #9 the connection closed after N ms, before the reply was sent/);
+      assert.match(nine, /WARN #9 run_command: the extension gave up on the call or closed the connection after N ms; it is stopped/);
+      assert.match(nine, /WARN #9 cancelled: stopping process/);
+      assert.match(nine, /ERROR #9 run_command failed \(N ms\): Stopped: the call was cancelled/);
     } finally {
       server.closeAllConnections();
       server.close();

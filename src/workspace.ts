@@ -4,6 +4,7 @@
 import { readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { CONTROL } from "./paths.ts";
 
 /** The entries named at most: the shallow ones first. */
 const MAX_ENTRIES = 150;
@@ -16,7 +17,7 @@ const NOT_LISTED = new Set(["node_modules", "__pycache__"]);
  * How the list begins. Gemini MCP Bridge leaves this line and the entries after it out of what tells it that the
  * tools changed: a file made or deleted is no reason to send the tools again.
  */
-export const FILES_HEADING = "Files in the working folder now";
+const FILES_HEADING = "Files in the working folder now";
 
 interface Entry {
   path: string;
@@ -51,7 +52,7 @@ export async function workspaceFiles(work: string): Promise<string> {
       if (folder) folder.listed = "all";
       for (const d of names.sort((a, b) => byText(a.name, b.name))) {
         // a name with a line break in it would break the list, and no command can be typed with it
-        if (d.name.startsWith(".") || /[\u0000-\u001f\u007f]/.test(d.name)) continue;
+        if (d.name.startsWith(".") || CONTROL.test(d.name)) continue;
         if (entries.length >= MAX_ENTRIES) {
           if (folder) folder.listed = "part";
           full = true;

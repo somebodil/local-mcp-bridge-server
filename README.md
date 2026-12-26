@@ -11,7 +11,7 @@ cd myproject && npx local-mcp-bridge-server --home .gemini --instructions GEMINI
 The folder you start it in is its working folder: commands start there, and relative paths (below). `--home` and `--instructions` name the AI's own folder and its instruction file (see [The AI's own folder](#the-ais-own-folder-instructions-and-skills)); the server does not start without them, and says so. Node.js 20 or later. The first start creates the config file with a random token, then prints what to enter in the extension's options:
 
 ```
-local-mcp-bridge-server 0.16.0
+local-mcp-bridge-server 0.16.1
   URL:    http://127.0.0.1:7341/mcp
   Token:  3q2-...
   Config: /home/you/.config/local-mcp-bridge-server/config.json (new)
@@ -33,7 +33,7 @@ Leave the window open while you use the extension. Every request shows up there 
 |---|---|
 | `run_command` | Runs a command line with `bash -c` (`cmd.exe` on Windows; `$SHELL` only when there is no bash), with a time limit (60 s by default, at most 600 s). Returns the exit code, stdout and stderr. Output over 2,000 characters is also saved whole to a file (stdout and stderr as they came, readable only by you, deleted a day later), and the result names it under the exit code with its number of lines; past 100,000 characters, the result keeps that many of the start and of the end of each of stdout and stderr, and says how much of the middle it cut. Gemini is told to write bash syntax only. It writes new files with it too: a here-document (`cat > FILE <<'GMB_EOF'` ... `GMB_EOF`) writes each line as it is, and code in another language goes into a file this way and runs in the same command, one round instead of two. A command line over 100 KB runs from a temporary script file (Linux takes at most 128 KiB in one argument). Python prints as it goes (`PYTHONUNBUFFERED=1`, unless you set it otherwise): a command stopped at its time limit still shows what it printed. That result also says what to do when a command needs longer: a larger `timeout_seconds`, or running it in the background with its output in a file. |
 | `read_file` | Reads a text file, whole or some of its lines, each line as its number, a tab and the line. |
-| `edit_file` | Changes part of a text file: replaces `old_string`, which has to appear once in it (or everywhere, with `replace_all`), with `new_string`, and returns the changed lines with two around them. When `old_string` is not in the file as written, it is looked for again loosely: Unicode in one form (Hangul as syllables, whether written so or as jamo), curly quotes as straight ones, a run of spaces and tabs inside a line as one space, and no spaces at the end of a line. The indentation at the start of a line has to be the same. Found once so, that place is changed, and the result says it was found loosely. When `old_string` is not there even loosely, or appears more than once, it says so and changes nothing. Not there: the lines of the nearest place and what differs in it, up to three differences on each side of the line it was found by: lines that are not the same (as the file has them and as `old_string` has them, with tabs and other spaces one cannot see written out), and lines that only one of the two has. When `old_string` has more than 10 lines, it also says to change the part in several calls. More than once: the lines where it appears. A file with CRLF line ends keeps them. |
+| `edit_file` | Changes part of a text file: replaces `old_string`, which has to appear once in it (or everywhere, with `replace_all`), with `new_string`, and returns the changed lines with two around them. When `old_string` is not in the file as written, it is looked for again loosely: Unicode in one form (Hangul as syllables, whether written so or as jamo), curly quotes as straight ones, a run of spaces and tabs inside a line as one space, and no spaces at the end of a line. The indentation at the start of a line has to be the same. Found once so, that place is changed, and the result says it was found loosely. When `old_string` is not there even loosely, or appears more than once, it says so and changes nothing. Not there: the lines of the nearest place and what differs in it, up to three differences on each side of the line it was found by: lines that are not the same (as the file has them and as `old_string` has them, with tabs and other spaces one cannot see written out), and lines that only one of the two has. When `old_string` has more than 10 lines, it also says to change the part in several calls. More than once: the lines where it appears. A file with CRLF line ends keeps them. A file that is not UTF-8 is refused: the characters of its own encoding would be lost. Edits of one file made at the same time go one after the other. |
 | `list_directory` | Lists a folder (at most 1000 entries); links show as what they point to. |
 | `write_file` | Only where `run_command` cannot write a file: without bash (`cmd.exe` on Windows) and with `--no-shell`. Writes a text file, or adds to its end. Missing folders are created. |
 
@@ -68,7 +68,7 @@ Any other folder works the same: `--home .agents --instructions AGENTS.md` gives
 
 Without either option the server prints how to start it, with its help, and stops (exit code 2); `token` and `perf-log` need neither.
 
-The two instruction files themselves go along, as they are when a conversation starts (the server reads them each time a client says hello): the AI has them from the first message, without a call of its own. Each is in a code fence longer than any run of backticks in it, so that nothing in a file (a code block it never closes) takes in what comes after it. A file that is not there, or is empty, is left out.
+The two instruction files themselves go along, as they are when a conversation starts (the server reads them each time a client says hello): the AI has them from the first message, without a call of its own. Each is in a code fence longer than any run of backticks in it, so that nothing in a file (a code block it never closes) takes in what comes after it. A file that is not there, or is empty, is left out, and so is a project's instruction file that is a link to a file outside the working folder.
 
 **Skills.** Each skill is a folder with a `SKILL.md`, whose frontmatter names it and says what it is for:
 
@@ -175,7 +175,7 @@ The config file is `~/.config/local-mcp-bridge-server/config.json` (on Windows `
 
 The server writes this file only on the first start and with a new token; keys it does not know stay in it. A wrong value (a port that is not a number, a server without `command` or `url`) stops the start with a message that names it.
 
-`mcpServers` has the shape other MCP clients use, so an existing list can be copied in: stdio servers (`command`, `args`, `env`, `cwd`) and Streamable HTTP servers (`url`, `headers`). Their tools appear with the server's name in front, as `playwright__browser_navigate`. `"disabled": true` leaves one out. A server that stops is started again at its next call (after a short wait that grows while it keeps failing).
+`mcpServers` has the shape other MCP clients use, so an existing list can be copied in: stdio servers (`command`, `args`, `env`, `cwd`) and Streamable HTTP servers (`url`, `headers`). Their tools appear with the server's name in front, as `playwright__browser_navigate`. `"disabled": true` leaves one out. A server that stops is started again, and one at a `url` that was restarted is connected to again, at its next call (after a short wait that grows while it keeps failing).
 
 ## Log
 
@@ -214,7 +214,7 @@ The lines say which clicks, keys and frames took long on the page and how much o
 
 ## Safety
 
-- The server listens on every address of the computer, not on `127.0.0.1` alone: a browser elsewhere reaches it too (on the host of a virtual machine through a forwarded port, through an SSH tunnel, on another computer of your network). It does not look at where a request comes from. It refuses a request unless both hold:
+- The server listens on every address of the computer, not on `127.0.0.1` alone: a browser elsewhere reaches it too (on the host of a virtual machine through a forwarded port, through an SSH tunnel, on another computer of your network). It does not look at where a request comes from. To anyone, `GET /` says the server's name and version, nothing more. It refuses any other request unless both hold:
   - It carries the token: `Authorization: Bearer <token>`.
   - It has no `Origin`, or a `chrome-extension://` one. Web pages always send their own `Origin`.
 - Whoever has the token can run commands as you. Keep it like a password. `--new-token` replaces it.

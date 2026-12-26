@@ -7,9 +7,10 @@
 // the working folder (links followed), so that a link in it cannot make the server read a file from elsewhere.
 
 import { open, readdir, realpath } from "node:fs/promises";
-import { basename, join, relative, sep } from "node:path";
+import { basename, join, relative } from "node:path";
+import { CONTROL, inside } from "./paths.ts";
 
-export const SKILL_FILE = "SKILL.md";
+const SKILL_FILE = "SKILL.md";
 /** Only the start of a SKILL.md is read: the frontmatter is at the top. */
 const HEAD_BYTES = 16 * 1024;
 /** A name or a description longer than this is cut (the Agent Skills format allows 64 and 1,024). */
@@ -18,7 +19,7 @@ const DESCRIPTION_CHARS = 1024;
 /** The skills of one folder read at most. */
 const MAX_SKILLS = 200;
 /** The index as a whole: past this, the skills that are left are named without their descriptions. */
-export const SKILLS_CHARS = 12_000;
+const SKILLS_CHARS = 12_000;
 
 export interface Skill {
   name: string;
@@ -28,11 +29,6 @@ export interface Skill {
   /** The project's (in the working folder), not the AI's own. */
   project: boolean;
 }
-
-/** `path` is `dir` or in it. */
-const inside = (dir: string, path: string) => path === dir || path.startsWith(dir.endsWith(sep) ? dir : dir + sep);
-
-const CONTROL = /[\u0000-\u001f\u007f]/;
 
 /** One line of text: white space as one space, no control characters, at most `max` characters. */
 function oneLine(text: string, max: number): string {
