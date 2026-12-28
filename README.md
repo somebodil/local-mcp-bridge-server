@@ -11,7 +11,7 @@ cd myproject && npx local-mcp-bridge-server --home .gemini --instructions GEMINI
 The folder you start it in is its working folder: commands start there, and relative paths (below). `--home` and `--instructions` name the AI's own folder and its instruction file (see [The AI's own folder](#the-ais-own-folder-instructions-and-skills)); the server does not start without them, and says so. Node.js 20 or later. The first start creates the config file with a random token, then prints what to enter in the extension's options:
 
 ```
-local-mcp-bridge-server 0.16.1
+local-mcp-bridge-server <version>
   URL:    http://127.0.0.1:7341/mcp
   Token:  3q2-...
   Config: /home/you/.config/local-mcp-bridge-server/config.json (new)
@@ -232,7 +232,7 @@ Up to 0.6.0 this was the npm package `gemini-mcp-bridge-server`.
 npm install
 npm run check   # types, lint, tests (tools, HTTP checks, pass-through servers, config, command line)
 npm run smoke   # build, then run dist/cli.js as users do: --version, token, no start without --home, start, tools/list
-npm start       # build and run dist/cli.js
+npm start -- --home .gemini --instructions GEMINI.md   # build and run dist/cli.js
 ```
 
 ## License

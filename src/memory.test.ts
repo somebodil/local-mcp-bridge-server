@@ -89,6 +89,14 @@ describe("imports of an instruction file", () => {
     }
   });
 
+  it("take a file with a very long run of spaces in it at once", async () => {
+    const text = `x${" ".repeat(200_000)}y`;
+    write("p7/wide.md", `${text}  \n`);
+    const start = performance.now();
+    assert.equal(await instructionFile(write("p7/GEMINI.md", "@./wide.md")), `<!-- Imported from: ./wide.md -->\n${text}\n<!-- End of import from: ./wide.md -->`);
+    assert.ok(performance.now() - start < 2000, `${Math.round(performance.now() - start)} ms`);
+  });
+
   it("is not there when the file is missing, empty or a folder", async () => {
     assert.equal(await instructionFile(join(dir, "none", "GEMINI.md")), undefined);
     assert.equal(await instructionFile(write("p6/GEMINI.md", " \n")), undefined);

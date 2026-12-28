@@ -151,7 +151,7 @@ async function withImports(content: string, base: string, root: string, seen: Se
     }
     seen.add(real);
     const text = await withImports(got.text, dirname(real), root, seen, depth + 1);
-    out += `<!-- Imported from: ${imp.path} -->\n${text.replace(/\s+$/, "")}\n<!-- End of import from: ${imp.path} -->`;
+    out += `<!-- Imported from: ${imp.path} -->\n${text.trimEnd()}\n<!-- End of import from: ${imp.path} -->`;
   }
   return out + content.slice(at);
 }
@@ -177,7 +177,7 @@ export const short = (path: string, home: string) => (inside(home, path) ? `~${s
  * end the fence early, nor make code of what comes after it.
  */
 export function fenced(text: string, language = ""): string[] {
-  const body = text.replace(/\s+$/, "");
+  const body = text.trimEnd();
   const fence = "`".repeat(Math.max(3, ...(body.match(/`+/g) ?? []).map((run) => run.length + 1)));
   return [`${fence}${language}`, body, fence];
 }

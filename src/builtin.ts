@@ -124,8 +124,8 @@ export function systemNote(tools: Switches, work: string): string {
 
 // What the tools take, said in their schemas so that a client can check a call before it sends it (Gemini MCP Bridge
 // does): only what is never right. A number, and replace_all's true, written as a string is taken (int() and yes()
-// below), so the schemas take it too. Control characters come from \b, \f or \t written in JSON for a backslash and a letter: no path has
-// them, and a command line has none but line breaks and tabs.
+// below), so the schemas take it too. Control characters come from \b, \f or \t written in JSON for a backslash and a
+// letter: no path has them, and a command line has none but line breaks and tabs.
 const PATH = { type: "string", pattern: "^[^\\u0000-\\u001f\\u007f]*$", description: "No control characters: in JSON, write each backslash as \\\\." } as const;
 const COMMAND_TEXT = "^[^\\u0000-\\u0008\\u000b-\\u001f\\u007f]*$";
 

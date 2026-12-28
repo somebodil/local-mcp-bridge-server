@@ -80,8 +80,7 @@ async function hookFiles(path: string): Promise<{ folder: boolean; files: string
 /**
  * What the AI is told about the hooks at `path`: that they hold for each of its tool calls though nothing runs them,
  * and the hooks themselves as they are now, each named and in a fence. Nothing when there are none (no files, or
- * empty ones);
- * when `path` cannot be read, that it cannot, and to ask before each call that changes anything.
+ * empty ones); when `path` cannot be read, that it cannot, and to ask before each call that changes anything.
  */
 export async function hooksNote(path: string, home = homedir()): Promise<string> {
   const name = short(path, home);
