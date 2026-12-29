@@ -8,23 +8,43 @@ The extension runs in Chrome and cannot touch your computer by itself. This serv
 cd myproject && npx local-mcp-bridge-server --home .gemini --instructions GEMINI.md
 ```
 
-The folder you start it in is its working folder: commands start there, and relative paths (below). `--home` and `--instructions` name the AI's own folder and its instruction file (see [The AI's own folder](#the-ais-own-folder-instructions-and-skills)); the server does not start without them, and says so. Node.js 20 or later. The first start creates the config file with a random token, then prints what to enter in the extension's options:
+The folder you start it in is its working folder: commands start there, and relative paths (below). `--home` and `--instructions` name the AI's own folder and its instruction file (see [The AI's own folder](#the-ais-own-folder-instructions-and-skills)); the server does not start without them, and says so. Node.js 20 or later. The first start creates the config file with a random token, then prints what goes where:
 
 ```
 local-mcp-bridge-server <version>
-  URL:    http://127.0.0.1:7341/mcp
-  Token:  3q2-...
-  Ask:    http://127.0.0.1:7341/ask (for an AI agent on the command line that asks the chat: another MCP server with the same token)
-  Config: /home/you/.config/local-mcp-bridge-server/config.json (new)
-  Perf:   /home/you/.config/local-mcp-bridge-server/perf.log (when the extension's performance log is on)
-  Folder: /home/you/myproject (the working folder: commands start here, and relative paths)
-  Files:  their names go to the AI at the start of each conversation (--no-file-list: not)
-  Tools:  run_command, read_file, edit_file, list_directory
-  Home:   /home/you/.gemini (the AI's own folder: --home; its instruction file: GEMINI.md)
-  Told:   /home/you/.gemini/GEMINI.md (the AI's instruction files go to it, with what they import)
-  Skills: 3 in /home/you/.gemini/skills, 0 in /home/you/myproject/.gemini/skills (their names and descriptions go to the AI)
-  Hooks:  none (--hooks <file or folder>: hooks the AI is told to keep)
+
+1. The AI of the chat page (Gemini) uses this computer
+   In Chrome, right-click the Gemini MCP Bridge icon > Options, and enter:
+   URL:    http://127.0.0.1:7341/mcp
+   Token:  3q2-...
+   Tools:  run_command, read_file, edit_file, list_directory
+
+2. An AI in the terminal (Claude Code) asks the chat page
+   For Claude Code, run this in your project's folder:
+
+   claude mcp add --transport http web-chat http://127.0.0.1:7341/ask --header "Authorization: Bearer 3q2-..."
+
+   For another MCP client, add a server of type HTTP:
+   URL:    http://127.0.0.1:7341/ask
+   Header: Authorization: Bearer 3q2-...
+   Tools:  ask_web_chat
+   Needs:  the extension 0.15.0 or later, and in the chat's tab, under its
+           corner button, "Let programs on this computer write here" on
+
+From another computer, or through a forwarded port: the same with that address and port.
+
+3. This server's own settings (nothing to enter anywhere)
+   Config: /home/you/.config/local-mcp-bridge-server/config.json (new)
+   Perf:   /home/you/.config/local-mcp-bridge-server/perf.log (the extension's performance log, when it is on)
+   Folder: /home/you/myproject (the working folder: commands start here, and relative paths)
+   Files:  their names go to the AI at the start of each conversation (--no-file-list: not)
+   Home:   /home/you/.gemini (the AI's own folder; its instruction file: GEMINI.md)
+   Told:   /home/you/.gemini/GEMINI.md (go to the AI, with what they import)
+   Skills: 3 in /home/you/.gemini/skills, 0 in /home/you/myproject/.gemini/skills (their names and descriptions go to the AI)
+   Hooks:  none (--hooks <file or folder>: hooks the AI is told to keep)
 ```
+
+The server has an address for each of the two sides that connect to it, with the same token: `/mcp` for the extension, `/ask` for an AI agent on the command line ([below](#asking-the-chat-from-the-command-line); leave part 2 out if you use none). Do not add `/mcp` to Claude Code: there is nothing in it that asks the chat. The token is printed only to a terminal: in a file or a pipe, the command that shows it stands in its place.
 
 Leave the window open while you use the extension. Every request shows up there as it comes (see *Log* below).
 
@@ -154,13 +174,13 @@ import json, sys
 The other way round: an AI agent on the command line (Claude Code, or any MCP client that speaks Streamable HTTP) asks the AI of a chat page that is open in your browser, and gets its answer. It takes this server 0.17.0 or later and Gemini MCP Bridge 0.15.0 or later.
 
 1. In the tab of the chat, click the extension's icon, then the corner button, and turn on **Let programs on this computer write here**. It is off until you do, in every tab. While it is on, *Programs may write* stands beside the corner button; a click on it ends it.
-2. Add the server to the agent, at `/ask`, with the same token (`local-mcp-bridge-server token` shows it). For Claude Code:
+2. Add the server to the agent, at `/ask`, with the same token. For Claude Code, run the command the server prints when it starts (`local-mcp-bridge-server token` shows it again):
 
    ```bash
    claude mcp add --transport http web-chat http://127.0.0.1:7341/ask --header "Authorization: Bearer <token>"
    ```
 
-   This adds it for the project of the folder you are in; `--scope user` adds it for all your projects.
+   This adds it for the project of the folder you are in; `--scope user` adds it for all your projects. With a new token or another port, take the old one out first (`claude mcp remove web-chat`).
 3. Ask the agent: *"Ask Gemini what it thinks of this plan."*
 
 The agent gets one tool, `ask_web_chat`:
@@ -190,12 +210,13 @@ The agent gets one tool, `ask_web_chat`:
 
 ```
 local-mcp-bridge-server --home <folder> --instructions <name> [--port <n>] [--config <file>] [--no-shell] [--no-files] [--no-instruction-files] [--no-file-list] [--hooks <file or folder>] [--new-token]
-local-mcp-bridge-server token | perf-log
+local-mcp-bridge-server token [--port <n>] [--config <file>]
+local-mcp-bridge-server perf-log [--config <file>]
 ```
 
 `--home` and `--instructions` are needed to start the server ([above](#the-ais-own-folder-instructions-and-skills)). `--hooks` names the hooks the AI is told to keep ([above](#hooks)); without it, there are none.
 
-`token` shows the URL and the token again, `perf-log` the extension's performance log (below).
+`token` shows again what to enter in the extension and in an AI agent on the command line, with the token (for a server started with `--port` or `--config`, give it the same), `perf-log` the extension's performance log (below).
 
 The config file is `~/.config/local-mcp-bridge-server/config.json` (on Windows `%APPDATA%\local-mcp-bridge-server\config.json`). Only your user can read it.
 

@@ -1030,6 +1030,20 @@ describe("command line", () => {
       p.on("close", (code) => resolve({ code, out, err }));
     });
   const path = join(dir, "cli", "config.json");
+  /** What goes where: an address for the extension, another for an AI in the terminal, each under its own title. */
+  const assertRoles = (out: string, port: number, token: string) => {
+    const [first, second] = [out.indexOf("1. The AI of the chat page (Gemini) uses this computer\n"), out.indexOf("\n2. An AI in the terminal (Claude Code) asks the chat page\n")];
+    assert.ok(first >= 0 && second > first, out);
+    const chat = out.slice(first, second);
+    const terminal = out.slice(second);
+    assert.ok(chat.includes(`\n   URL:    http://127.0.0.1:${port}/mcp\n`), out);
+    assert.ok(!chat.includes("/ask"), out);
+    assert.ok(terminal.includes(`\n   claude mcp add --transport http web-chat http://127.0.0.1:${port}/ask --header "Authorization: Bearer ${token}"\n`), out);
+    assert.ok(terminal.includes(`\n   URL:    http://127.0.0.1:${port}/ask\n   Header: Authorization: Bearer ${token}\n   Tools:  ask_web_chat\n`), out);
+    assert.ok(!terminal.includes("/mcp"), out);
+    // the extension uses it by itself: nobody enters it
+    assert.ok(!out.includes("/answer"), out);
+  };
 
   it("prints its version and help", async () => {
     assert.equal((await run(["--version"])).out.trim(), VERSION);
@@ -1045,10 +1059,13 @@ describe("command line", () => {
     rmSync(perf);
   });
 
-  it("shows the URL and token of the config", async () => {
+  it("shows the addresses and the token of the config, for the extension and for an AI in the terminal", async () => {
     const r = await run(["token", "--config", path]);
     const saved = JSON.parse(readFileSync(path, "utf8")) as { token: string };
-    assert.equal(r.out, `URL:   http://127.0.0.1:7341/mcp\nToken: ${saved.token}\n`);
+    assertRoles(r.out, 7341, saved.token);
+    assert.ok(r.out.includes(`\n   Token:  ${saved.token}\n`), r.out);
+    // a server started with --port
+    assertRoles((await run(["token", "--config", path, "--port", "47123"])).out, 47123, saved.token);
   });
 
   it("keeps its config in a folder of its own name when no --config is given", () => {
@@ -1056,7 +1073,7 @@ describe("command line", () => {
     // the default folder is under XDG_CONFIG_HOME, and under APPDATA on Windows
     const out = execFileSync(process.execPath, [CLI, "token"], { env: { ...process.env, XDG_CONFIG_HOME: home, APPDATA: home }, encoding: "utf8" });
     const saved = JSON.parse(readFileSync(join(home, "local-mcp-bridge-server", "config.json"), "utf8")) as { token: string };
-    assert.equal(out, `URL:   http://127.0.0.1:7341/mcp\nToken: ${saved.token}\n`);
+    assertRoles(out, 7341, saved.token);
   });
 
   it("does not start without --home and --instructions: it says how to, with the help, and exits with code 2", async () => {
@@ -1132,17 +1149,18 @@ describe("command line", () => {
     rmSync(join(home, ".gemini"), { recursive: true });
     rmSync(join(work, ".gemini"), { recursive: true });
     rmSync(join(work, "hooks"), { recursive: true });
-    assert.ok(out.includes(`\n  Hooks:  ${join(work, "hooks")} (1 file in it now: the AI is told to keep them, as they are at the start of each conversation; nothing runs them)\n`), out);
-    assert.match(out, /URL: {4}http:\/\/127\.0\.0\.1:47123\/mcp/);
-    assert.match(out, /Ask: {4}http:\/\/127\.0\.0\.1:47123\/ask /);
-    assert.match(out, /Token: {2}\(not printed here; run: local-mcp-bridge-server token\)/, "no terminal: no token");
+    assert.ok(out.includes(`\n   Hooks:  ${join(work, "hooks")} (1 file in it now: the AI is told to keep them, as they are at the start of each conversation; nothing runs them)\n`), out);
+    // no terminal: no token, anywhere, but the command that shows it for this port and config
+    assertRoles(out, 47123, "<token>");
+    assert.ok(out.includes(`\n   Token:  (not printed here; run: local-mcp-bridge-server token --port 47123 --config "${path}")\n   Tools:  run_command, `), out);
     assert.ok(out.includes(`Folder: ${work} (the working folder`), out);
-    assert.ok(out.includes(`\n  Home:   ${join(home, ".gemini")} (the AI's own folder: --home; its instruction file: GEMINI.md)\n`), out);
-    assert.ok(out.includes(`\n  Told:   ${join(home, ".gemini", "GEMINI.md")} (the AI's instruction files go to it`), out);
+    assert.ok(out.includes(`\n   Home:   ${join(home, ".gemini")} (the AI's own folder; its instruction file: GEMINI.md)\n`), out);
+    assert.ok(out.includes(`\n   Told:   ${join(home, ".gemini", "GEMINI.md")} (go to the AI, with what they import)\n`), out);
     // the project's "both" comes first: one of the AI's own is left
-    assert.ok(out.includes(`\n  Skills: 1 in ${join(home, ".gemini", "skills")}, 1 in ${join(work, ".gemini", "skills")} (their names and descriptions go to the AI)\n`), out);
+    assert.ok(out.includes(`\n   Skills: 1 in ${join(home, ".gemini", "skills")}, 1 in ${join(work, ".gemini", "skills")} (their names and descriptions go to the AI)\n`), out);
     const after = JSON.parse(readFileSync(path, "utf8")) as { port: number; token: string };
     assert.equal(after.port, before.port);
     assert.notEqual(after.token, before.token);
+    assert.ok(!out.includes(after.token) && !out.includes(before.token), "the token is in what goes to a file or a pipe");
   });
 });

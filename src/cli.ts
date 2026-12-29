@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { stopAllCommands } from "./builtin.ts";
-import { ASK_PATH } from "./chats.ts";
+import { ASK_PATH, ASK_TOOL } from "./chats.ts";
 import { defaultConfigPath, loadConfig, validPort } from "./config.ts";
 import { listen } from "./http.ts";
 import { hooksLine, hooksPath } from "./hooks.ts";
@@ -22,7 +22,9 @@ const HELP = `${NAME} ${VERSION}: your computer's tools for chats on the web, th
 
 Usage:
   ${NAME} --home <folder> --instructions <name> [options]   Start the server
-  ${NAME} token [--config <file>]       Show the URL and the token for the extension
+  ${NAME} token [--port <n>] [--config <file>]
+                                        Show again what to enter where: in the extension, and in an AI agent
+                                        on the command line that asks the chat
   ${NAME} perf-log [--config <file>]    Show the extension's performance log (an option of the extension)
 
 For Gemini:
@@ -55,8 +57,9 @@ Options:
   -h, --help       This text
   -v, --version    The version
 
-An AI agent on the command line can ask the chat, where the user turned that on in the extension: it adds
-http://127.0.0.1:<port>${ASK_PATH} as an MCP server of type HTTP, with the same token.
+Two addresses, one token: the extension takes http://127.0.0.1:<port>/mcp. An AI agent on the command line that
+asks the chat (Claude Code) takes http://127.0.0.1:<port>${ASK_PATH}, as an MCP server of type HTTP. The first lines the
+server prints, and "token", have both ready to copy.
 
 While it runs, it writes each request to stdout as it comes: the call and its arguments, each step of the
 work, and the reply; WARN and ERROR lines when something goes wrong.
@@ -78,6 +81,41 @@ function port(value: string | undefined, fallback: number): number {
   const p = Number(value);
   if (!validPort(p)) throw new Error(`--port must be a number from 1 to 65535, not ${value}`);
   return p;
+}
+
+/** The command that shows the token of this server: with its config file and its port, where they are not the usual ones. */
+function tokenCommand(config: string | undefined, port: number | undefined): string {
+  return [NAME, "token", ...(port ? [`--port ${port}`] : []), ...(config ? [`--config "${config}"`] : [])].join(" ");
+}
+
+/**
+ * Who enters what where, one part for each of the two sides that connect: each has an address of its own, and the
+ * titles alone say which is whose. Without `token`, how to see it (`again`) stands in its place.
+ */
+function roles(port: number, token: string | undefined, { again, tools }: { again?: string; tools?: string[] } = {}): string[] {
+  const at = `http://127.0.0.1:${port}`;
+  const bearer = `Authorization: Bearer ${token ?? "<token>"}`;
+  return [
+    "1. The AI of the chat page (Gemini) uses this computer",
+    "   In Chrome, right-click the Gemini MCP Bridge icon > Options, and enter:",
+    `   URL:    ${at}/mcp`,
+    `   Token:  ${token ?? `(not printed here; run: ${again})`}`,
+    ...(tools ?? []),
+    "",
+    "2. An AI in the terminal (Claude Code) asks the chat page",
+    "   For Claude Code, run this in your project's folder:",
+    "",
+    `   claude mcp add --transport http web-chat ${at}${ASK_PATH} --header "${bearer}"`,
+    "",
+    "   For another MCP client, add a server of type HTTP:",
+    `   URL:    ${at}${ASK_PATH}`,
+    `   Header: ${bearer}`,
+    `   Tools:  ${ASK_TOOL}`,
+    "   Needs:  the extension 0.15.0 or later, and in the chat's tab, under its",
+    '           corner button, "Let programs on this computer write here" on',
+    "",
+    "From another computer, or through a forwarded port: the same with that address and port.",
+  ];
 }
 
 async function main(): Promise<void> {
@@ -107,7 +145,7 @@ async function main(): Promise<void> {
 
   if (command === "token") {
     const { config } = loadConfig(path);
-    return void process.stdout.write(`URL:   http://127.0.0.1:${config.port}/mcp\nToken: ${config.token}\n`);
+    return void process.stdout.write(`${roles(port(values.port, config.port), config.token).join("\n")}\n`);
   }
   if (command !== "serve") throw new Error(`Unknown command: ${command}. See ${NAME} --help`);
   // no default: what the AI is told of its own folder is always the one asked for
@@ -159,34 +197,35 @@ async function main(): Promise<void> {
   const theirs = skills.filter((s) => s.project).length;
   const folders = skillFolders(own.dir, work);
   const listed = hub.sendsFileList && !!(await workspaceFiles(work));
-  // the token goes only to a terminal, not into a file or a pipe the output is sent to
-  const token = process.stdout.isTTY ? config.token : `(not printed here; run: ${NAME} token)`;
   const out = [
     `${NAME} ${VERSION}`,
-    `  URL:    http://127.0.0.1:${listenPort}/mcp`,
-    `  Token:  ${token}`,
-    `  Ask:    http://127.0.0.1:${listenPort}${ASK_PATH} (for an AI agent on the command line that asks the chat: another MCP server with the same token)`,
-    `  Config: ${path}${created ? " (new)" : ""}`,
-    `  Perf:   ${perfLog} (when the extension's performance log is on)`,
-    `  Folder: ${work} (the working folder: commands start here, and relative paths)`,
-    `  Files:  ${hub.sendsFileList ? (listed ? "their names go to the AI at the start of each conversation (--no-file-list: not)" : "not named to the AI (the home folder, or the root of a disk)") : "not named to the AI (turned off)"}`,
-    `  Tools:  ${names.length ? names.join(", ") : "none"}`,
-    `  Home:   ${own.dir} (the AI's own folder: --home; its instruction file: ${own.file})`,
-    `  Told:   ${hub.sendsInstructionFiles ? (told.length ? `${told.join(", ")} (the AI's instruction files go to it, with what they import)` : `no ${own.file} in ${own.dir} or in the working folder now`) : "no instruction files (turned off)"}`,
-    `  Skills: ${
+    "",
+    // the token goes only to a terminal, not into a file or a pipe the output is sent to
+    ...roles(listenPort, process.stdout.isTTY ? config.token : undefined, {
+      again: tokenCommand(values.config && path, listenPort === config.port ? undefined : listenPort),
+      tools: [
+        `   Tools:  ${names.length ? names.join(", ") : "none"}`,
+        ...hub.notRunning().map((s) => `   Not running yet: ${s.name}${s.error ? ` (${s.error})` : " (starting)"}`),
+      ],
+    }),
+    "",
+    "3. This server's own settings (nothing to enter anywhere)",
+    `   Config: ${path}${created ? " (new)" : ""}`,
+    `   Perf:   ${perfLog} (the extension's performance log, when it is on)`,
+    `   Folder: ${work} (the working folder: commands start here, and relative paths)`,
+    `   Files:  ${hub.sendsFileList ? (listed ? "their names go to the AI at the start of each conversation (--no-file-list: not)" : "not named to the AI (the home folder, or the root of a disk)") : "not named to the AI (turned off)"}`,
+    `   Home:   ${own.dir} (the AI's own folder; its instruction file: ${own.file})`,
+    `   Told:   ${hub.sendsInstructionFiles ? (told.length ? `${told.join(", ")} (go to the AI, with what they import)` : `no ${own.file} in ${own.dir} or in the working folder now`) : "no instruction files (turned off)"}`,
+    `   Skills: ${
       hub.sendsInstructionFiles
         ? skills.length
           ? `${skills.length - theirs} in ${folders.mine}, ${theirs} in ${folders.project} (their names and descriptions go to the AI)`
           : `none in ${folders.mine} or ${folders.project} now`
         : "not sent (turned off)"
     }`,
-    `  Hooks:  ${hooks === undefined ? "none (--hooks <file or folder>: hooks the AI is told to keep)" : await hooksLine(hooks)}`,
-    ...hub.notRunning().map((s) => `  Not running yet: ${s.name}${s.error ? ` (${s.error})` : " (starting)"}`),
+    `   Hooks:  ${hooks === undefined ? "none (--hooks <file or folder>: hooks the AI is told to keep)" : await hooksLine(hooks)}`,
     "",
-    "In Chrome: click the Gemini MCP Bridge icon > Settings, and enter the URL and the token.",
-    "From another computer, or through a forwarded port: the same URL with that address and port.",
-    "Leave this window open while you use the extension; Ctrl+C stops the server.",
-    "Each request is written below as it comes: the call, each step of the work, and the reply (WARN and ERROR when something goes wrong).",
+    "Leave this window open; Ctrl+C stops the server. Each request is written below as it comes.",
     "",
   ];
   process.stdout.write(out.join("\n"));

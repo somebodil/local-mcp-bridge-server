@@ -20,7 +20,7 @@ const fail = (msg) => {
 const { name, version } = JSON.parse(readFileSync("package.json", "utf8"));
 const printed = execFileSync(process.execPath, [cli, "--version"], { encoding: "utf8" }).trim();
 if (printed !== version) fail(`--version printed ${printed}, package.json has ${version}`);
-const token = execFileSync(process.execPath, [cli, "token", "--config", config], { encoding: "utf8" }).match(/Token: (\S+)/)?.[1];
+const token = execFileSync(process.execPath, [cli, "token", "--config", config], { encoding: "utf8" }).match(/Token: +(\S+)/)?.[1];
 if (!token) fail("token printed no token");
 // without the AI's own folder and its instruction file the server does not start
 const bare = spawnSync(process.execPath, [cli, "--config", config], { encoding: "utf8" });
