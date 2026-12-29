@@ -1134,6 +1134,7 @@ describe("command line", () => {
     rmSync(join(work, "hooks"), { recursive: true });
     assert.ok(out.includes(`\n  Hooks:  ${join(work, "hooks")} (1 file in it now: the AI is told to keep them, as they are at the start of each conversation; nothing runs them)\n`), out);
     assert.match(out, /URL: {4}http:\/\/127\.0\.0\.1:47123\/mcp/);
+    assert.match(out, /Ask: {4}http:\/\/127\.0\.0\.1:47123\/ask /);
     assert.match(out, /Token: {2}\(not printed here; run: local-mcp-bridge-server token\)/, "no terminal: no token");
     assert.ok(out.includes(`Folder: ${work} (the working folder`), out);
     assert.ok(out.includes(`\n  Home:   ${join(home, ".gemini")} (the AI's own folder: --home; its instruction file: GEMINI.md)\n`), out);

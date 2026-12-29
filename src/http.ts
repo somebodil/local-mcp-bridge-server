@@ -8,6 +8,8 @@
 // Each request gets its own MCP server object (stateless mode): the extension's service worker may restart at
 // any time, and there is nothing to keep between requests.
 // /perf takes the lines of the extension's performance log (perf.ts), with the same checks.
+// /ask and /answer are two more MCP endpoints, for messages the other way: from a program on this computer to the AI
+// of a chat page (chats.ts). What /mcp lists goes to the AI of the page: the tools of these two are not there.
 //
 // Each request is logged under its number (log.ts): what came, each step of the work, and what went back, or that
 // nothing could go back. A WARN or ERROR line comes the moment something goes wrong.
@@ -17,7 +19,8 @@ import { createServer, type IncomingMessage, type Server as HttpServer, type Ser
 import type { Duplex } from "node:stream";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { CallToolRequestSchema, CancelledNotificationSchema, ListToolsRequestSchema, SUPPORTED_PROTOCOL_VERSIONS, type CallToolResult, type Tool } from "@modelcontextprotocol/sdk/types.js";
+import { ANSWER_CAPABILITY, ANSWER_PATH, ASK_INSTRUCTIONS, ASK_PATH, ASK_TOOL, Chats, programName, programOf, sessionFor } from "./chats.ts";
 import type { Hub } from "./hub.ts";
 import { message, oneLine, printable, short, silent, stackOf, tagged, type Logger } from "./log.ts";
 import { NAME, VERSION } from "./name.ts";
@@ -38,16 +41,102 @@ export interface ListenOptions {
   perfLog?: string;
 }
 
+/** What a call at an endpoint has besides the tool and its arguments. */
+interface CallContext {
+  /** Fires when the client gives up or closes the connection: the work is stopped. */
+  signal: AbortSignal;
+  log: Logger;
+  /** The client's session id, where the endpoint gave it one. */
+  session: unknown;
+  /** Tells the client that its call goes on, where it asked to be told. */
+  progress: (seconds: number, what: string) => void;
+}
+
+/** One MCP endpoint: its tools, and what it says of itself. */
+interface Endpoint {
+  tools(): Tool[];
+  call(name: string, args: Record<string, unknown>, ctx: CallContext): Promise<CallToolResult>;
+  /** What the server says about itself to a client that says hello. */
+  instructions(client: Hello): Promise<string | undefined>;
+  /** The session id a client gets that says hello (none: the server knows nothing of it later). */
+  session?(client: Hello): string;
+  /**
+   * With sessions, the calls running now by session and request id: a client may cancel one with a message of its own
+   * (notifications/cancelled) and leave the connection of the call open.
+   */
+  running?: Map<string, AbortController>;
+  /** MCP's place for what the specification does not have. */
+  experimental?: Record<string, object>;
+  /** The tool whose answer may take minutes: its reply begins at once (as an event stream), and progress goes along. */
+  streams?: string;
+  /** Called again and again, for hours: its requests are not logged, only what goes wrong with them. */
+  quiet?: boolean;
+}
+
+function endpoints(hub: Hub, chats: Chats): Map<string, Endpoint> {
+  return new Map<string, Endpoint>([
+    [
+      "/mcp",
+      {
+        tools: () => hub.listTools(),
+        call: (name, args, ctx) => hub.callTool(name, args, ctx.signal, ctx.log),
+        instructions: (client) => hub.instructions(takes(client)),
+        experimental: { [ANSWER_CAPABILITY]: { path: ANSWER_PATH } },
+      },
+    ],
+    [
+      ASK_PATH,
+      {
+        tools: () => chats.askTools,
+        call: (name, args, ctx) => chats.callAsk(name, args, { from: programOf(ctx.session), signal: ctx.signal, progress: ctx.progress, log: ctx.log }),
+        instructions: () => Promise.resolve(ASK_INSTRUCTIONS),
+        session: (client) => sessionFor(programName(client)),
+        running: new Map(),
+        streams: ASK_TOOL,
+      },
+    ],
+    [
+      ANSWER_PATH,
+      {
+        tools: () => chats.answerTools,
+        call: (name, args, ctx) => chats.callAnswer(name, args, ctx.signal),
+        instructions: () => Promise.resolve(undefined),
+        quiet: true,
+      },
+    ],
+  ]);
+}
+
+const runningKey = (session: unknown, id: unknown): string => JSON.stringify([session, id]);
+
 /** `instructions`: what the server says about itself, for a request that says hello (only that one is answered with them). */
-function mcpServerFor(hub: Hub, log: Logger, instructions: string | undefined): Server {
-  const server = new Server({ name: NAME, version: VERSION }, { capabilities: { tools: {} }, instructions });
+function mcpServerFor(at: Endpoint, log: Logger, instructions: string | undefined, session: unknown): Server {
+  const server = new Server({ name: NAME, version: VERSION }, { capabilities: { tools: {}, experimental: at.experimental }, instructions });
   server.setRequestHandler(ListToolsRequestSchema, () => {
-    const tools = hub.listTools();
+    const tools = at.tools();
     log.info(`listed ${tools.length} tools`);
     return { tools };
   });
-  // the signal fires when the extension gives up or closes the connection: a running command is stopped
-  server.setRequestHandler(CallToolRequestSchema, async (req, extra) => hub.callTool(req.params.name, req.params.arguments ?? {}, extra.signal, log));
+  server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
+    const progressToken = req.params._meta?.progressToken;
+    const progress = (seconds: number, what: string) => {
+      if (progressToken === undefined) return;
+      extra
+        .sendNotification({ method: "notifications/progress", params: { progressToken, progress: seconds, message: what } })
+        .catch((e: unknown) => log.warn(`could not say that the call goes on: ${message(e)}`));
+    };
+    const ctrl = new AbortController();
+    if (extra.signal.aborted) ctrl.abort();
+    extra.signal.addEventListener("abort", () => ctrl.abort(), { once: true });
+    const key = runningKey(session, extra.requestId);
+    at.running?.set(key, ctrl);
+    try {
+      return await at.call(req.params.name, req.params.arguments ?? {}, { signal: ctrl.signal, log, session, progress });
+    } finally {
+      at.running?.delete(key);
+    }
+  });
+  server.setNotificationHandler(CancelledNotificationSchema, (n) => at.running?.get(runningKey(session, n.params.requestId))?.abort());
   server.onerror = (e) => log.error(`MCP: ${message(e)}`);
   return server;
 }
@@ -85,13 +174,20 @@ async function readBody(req: IncomingMessage, limit: number): Promise<string | n
   return size > limit ? null : Buffer.concat(chunks).toString("utf8");
 }
 
+/** A client as its initialize message names it. */
+interface Hello {
+  name: string;
+  version: string;
+  title: string;
+}
+
 /** Who says hello in a body (the client of an initialize message), or undefined when no one does. */
-function helloIn(body: unknown): { name: string; version: string } | undefined {
+function helloIn(body: unknown): Hello | undefined {
   for (const m of Array.isArray(body) ? body : [body]) {
     if (typeof m !== "object" || m === null || (m as { method?: unknown }).method !== "initialize") continue;
-    const client = (m as { params?: { clientInfo?: { name?: unknown; version?: unknown } } }).params?.clientInfo;
+    const client = (m as { params?: { clientInfo?: { name?: unknown; version?: unknown; title?: unknown } } }).params?.clientInfo;
     const text = (v: unknown) => (typeof v === "string" ? v : "");
-    return { name: text(client?.name), version: text(client?.version) };
+    return { name: text(client?.name), version: text(client?.version), title: text(client?.title) };
   }
   return undefined;
 }
@@ -109,6 +205,14 @@ function takes(client: { name: string; version: string }): { own: boolean; files
   return { own: !before(11), files: !before(13) };
 }
 
+/** Whether a body has a call of `tool`. */
+const callsTool = (body: unknown, tool: string | undefined): boolean =>
+  tool !== undefined &&
+  (Array.isArray(body) ? body : [body]).some((m) => {
+    const call = m as { method?: unknown; params?: { name?: unknown } } | null;
+    return call?.method === "tools/call" && call.params?.name === tool;
+  });
+
 /** What a body asks for, on one line: the method of each message, and for a tool call the tool and its arguments. */
 function describe(body: unknown): string {
   return (Array.isArray(body) ? body : [body])
@@ -125,7 +229,7 @@ function describe(body: unknown): string {
     .join(", ");
 }
 
-/** The JSON-RPC errors in a reply: always JSON, as the transport is made with enableJsonResponse. */
+/** The JSON-RPC errors in a reply (one sent as an event stream is no JSON, and has none that count here). */
 function rpcErrors(text: string): string[] {
   let v: unknown;
   try {
@@ -165,7 +269,7 @@ function watchReply(res: ServerResponse): () => { bytes: number; text: string } 
 }
 
 /** One MCP message (or a batch): read and said, handled by an MCP server object of its own, and its reply said. */
-async function mcpRequest(hub: Hub, req: IncomingMessage, res: ServerResponse, log: Logger, ms: () => number): Promise<void> {
+async function mcpRequest(at: Endpoint, req: IncomingMessage, res: ServerResponse, log: Logger, ms: () => number): Promise<void> {
   const slow = setTimeout(() => log.warn(`the body is still coming in after ${SLOW_BODY_MS / 1000} s`), SLOW_BODY_MS);
   let body: string | null;
   try {
@@ -187,11 +291,18 @@ async function mcpRequest(hub: Hub, req: IncomingMessage, res: ServerResponse, l
     log.error(`the body is not JSON (${oneLine(message(e))}): ${oneLine(body, 200)}`);
     return replyRpcError(res, 400, -32700, "Parse error: Invalid JSON");
   }
+  if (at.quiet) log = { ...log, info: silent.info };
+  // a client asks for a revision this server does not have, to go on with one it has: the way the protocol has them
+  // agree on one, and nothing that went wrong
+  const revision = req.headers["mcp-protocol-version"];
+  if (typeof revision === "string" && !SUPPORTED_PROTOCOL_VERSIONS.includes(revision)) log = { ...log, error: log.info };
   log.info(`← ${printable(describe(parsed))} · ${Buffer.byteLength(body)} bytes from ${from(req)}`);
   const sent = watchReply(res);
   const hello = helloIn(parsed);
-  const server = mcpServerFor(hub, log, hello ? await hub.instructions(takes(hello)) : undefined);
-  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+  const server = mcpServerFor(at, log, hello ? await at.instructions(hello) : undefined, req.headers["mcp-session-id"]);
+  // the id says all there is to know of the client: the transport, which keeps none, has nothing to check
+  if (hello && at.session) res.setHeader("mcp-session-id", at.session(hello));
+  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: !callsTool(parsed, at.streams) });
   transport.onerror = (e) => log.error(`transport: ${message(e)}`);
   res.on("finish", () => {
     const { bytes, text } = sent();
@@ -204,7 +315,8 @@ async function mcpRequest(hub: Hub, req: IncomingMessage, res: ServerResponse, l
   });
   // closing the server closes the transport, which aborts a call still running
   res.on("close", () => {
-    if (!res.writableFinished) log.error(`the connection closed after ${ms()} ms, before the reply was sent: the extension gave up or went away`);
+    // a page that waits for messages leaves when its tab is closed, turned off, or has another thing to say
+    if (!res.writableFinished && !at.quiet) log.error(`the connection closed after ${ms()} ms, before the reply was sent: the ${at.streams ? "program" : "extension"} gave up or went away`);
     void server.close();
   });
   await server.connect(transport);
@@ -239,6 +351,7 @@ async function perfRequest(req: IncomingMessage, res: ServerResponse, file: stri
 
 export function listen(hub: Hub, opts: ListenOptions): Promise<HttpServer> {
   const root = opts.log ?? silent;
+  const mcp = endpoints(hub, new Chats(root));
   const perfTold = { told: false };
   let count = 0;
   const http = createServer((req, res) => {
@@ -249,7 +362,8 @@ export function listen(hub: Hub, opts: ListenOptions): Promise<HttpServer> {
     void (async () => {
       const path = (req.url ?? "/").split("?")[0];
       const perfFile = path === "/perf" ? opts.perfLog : undefined;
-      if (path !== "/mcp" && perfFile === undefined) {
+      const endpoint = mcp.get(path);
+      if (!endpoint && perfFile === undefined) {
         if (path === "/" && req.method === "GET") return reply(res, 200, `${NAME} ${VERSION} is running. MCP endpoint: /mcp\n`);
         log.warn(`${req.method} ${printable(path)} from ${from(req)}: not found`);
         return reply(res, 404, "Not found");
@@ -260,12 +374,14 @@ export function listen(hub: Hub, opts: ListenOptions): Promise<HttpServer> {
         return reply(res, refused.status, refused.message);
       }
       if (req.method !== "POST") {
-        log.warn(`refused ${req.method} ${path}: only POST is answered`);
+        // GET asks for a stream of messages the server begins itself (a client of /ask may), DELETE ends a session: MCP
+        // has a server without them say 405
+        (endpoint?.session ? log.info : log.warn)(`refused ${req.method} ${path}: only POST is answered`);
         res.setHeader("allow", "POST");
         return reply(res, 405, perfFile ? "Only POST" : "Only POST: this server keeps no sessions");
       }
-      if (perfFile) return await perfRequest(req, res, perfFile, log, perfTold);
-      await mcpRequest(hub, req, res, log, ms);
+      if (endpoint) await mcpRequest(endpoint, req, res, log, ms);
+      else if (perfFile) await perfRequest(req, res, perfFile, log, perfTold);
     })().catch((e: unknown) => {
       log.error(`internal error: ${stackOf(e)}`);
       if (!res.headersSent) reply(res, 500, "Internal error");

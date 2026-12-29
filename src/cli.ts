@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { stopAllCommands } from "./builtin.ts";
+import { ASK_PATH } from "./chats.ts";
 import { defaultConfigPath, loadConfig, validPort } from "./config.ts";
 import { listen } from "./http.ts";
 import { hooksLine, hooksPath } from "./hooks.ts";
@@ -53,6 +54,9 @@ Options:
   --new-token      Make a new token (the extension then needs the new one)
   -h, --help       This text
   -v, --version    The version
+
+An AI agent on the command line can ask the chat, where the user turned that on in the extension: it adds
+http://127.0.0.1:<port>${ASK_PATH} as an MCP server of type HTTP, with the same token.
 
 While it runs, it writes each request to stdout as it comes: the call and its arguments, each step of the
 work, and the reply; WARN and ERROR lines when something goes wrong.
@@ -161,6 +165,7 @@ async function main(): Promise<void> {
     `${NAME} ${VERSION}`,
     `  URL:    http://127.0.0.1:${listenPort}/mcp`,
     `  Token:  ${token}`,
+    `  Ask:    http://127.0.0.1:${listenPort}${ASK_PATH} (for an AI agent on the command line that asks the chat: another MCP server with the same token)`,
     `  Config: ${path}${created ? " (new)" : ""}`,
     `  Perf:   ${perfLog} (when the extension's performance log is on)`,
     `  Folder: ${work} (the working folder: commands start here, and relative paths)`,

@@ -14,6 +14,7 @@ The folder you start it in is its working folder: commands start there, and rela
 local-mcp-bridge-server <version>
   URL:    http://127.0.0.1:7341/mcp
   Token:  3q2-...
+  Ask:    http://127.0.0.1:7341/ask (for an AI agent on the command line that asks the chat: another MCP server with the same token)
   Config: /home/you/.config/local-mcp-bridge-server/config.json (new)
   Perf:   /home/you/.config/local-mcp-bridge-server/perf.log (when the extension's performance log is on)
   Folder: /home/you/myproject (the working folder: commands start here, and relative paths)
@@ -148,6 +149,43 @@ import json, sys
 
 **A rule the AI is given, not a lock.** The server never checks a call against the hooks. The AI can misread a hook, or a page it reads can talk it past one. For a call that must never run, set that tool to *Ask* in the extension, or turn the tool off here (`--no-shell`, `--no-files`).
 
+## Asking the chat from the command line
+
+The other way round: an AI agent on the command line (Claude Code, or any MCP client that speaks Streamable HTTP) asks the AI of a chat page that is open in your browser, and gets its answer. It takes this server 0.17.0 or later and Gemini MCP Bridge 0.15.0 or later.
+
+1. In the tab of the chat, click the extension's icon, then the corner button, and turn on **Let programs on this computer write here**. It is off until you do, in every tab. While it is on, *Programs may write* stands beside the corner button; a click on it ends it.
+2. Add the server to the agent, at `/ask`, with the same token (`local-mcp-bridge-server token` shows it). For Claude Code:
+
+   ```bash
+   claude mcp add --transport http web-chat http://127.0.0.1:7341/ask --header "Authorization: Bearer <token>"
+   ```
+
+   This adds it for the project of the folder you are in; `--scope user` adds it for all your projects.
+3. Ask the agent: *"Ask Gemini what it thinks of this plan."*
+
+The agent gets one tool, `ask_web_chat`:
+
+| Argument | What it is |
+|---|---|
+| `message` | The message. In the chat, the agent's name stands in front of it: `[Claude Code] ...`. |
+| `chat` | Which chat, when several tabs are open to programs. Without it, the call then lists them. |
+| `timeout_seconds` | How long to wait for the answer: 600 by default, 5 to 3600. |
+
+- The message goes into the conversation in that tab, and you read along. It waits while you write there or the AI answers; your own text is never touched. In an empty conversation it is the first message, and the extension's instructions go with it as they do with yours.
+- The answer is the AI's last reply, as markdown. When the AI uses tools on the way, they run as always there (*Auto*, *Ask* or *Off* in the extension), and the agent gets the reply after them.
+- The agent is told at once when no tab is open to programs, when the tab is closed or the answer is stopped, and when the time is over.
+- After 20 messages in a row with nothing from you in the chat (an option of the extension), the next one is refused until you press **Let it go on** or write there yourself.
+- The AI of the chat cannot ask itself this way: a message is refused while a tool that AI called runs. It is not told of `ask_web_chat` either.
+
+**How it works.** Only MCP tool calls, on the same port and with the same token; there is no other connection. A server cannot call a browser, so the extension asks: at `/answer` it calls `wait_for_message`, which the server holds for up to 20 seconds, again and again, and gives the answer with `reply_to_message`. `/mcp` offers none of these tools. It only says, under `capabilities.experimental`, that `/answer` is there.
+
+**Limits.**
+
+- What waits is kept in memory: when the server stops, a call under way fails.
+- The agent has time limits of its own. Claude Code ends a call to an HTTP server that shows no sign of life for five minutes; this server sends one every 15 seconds, and an answer that took five and a half minutes arrived. [Its documentation](https://code.claude.com/docs/en/mcp) has the limits.
+- A tab out of sight answers too. Chrome runs the timers of a page hidden for over five minutes only once a minute; the extension wakes the page itself while a message is worked on (measured: seconds, not minutes).
+- A tab the browser froze does not answer: to the agent there is no open tab until you look at that tab again. While a tab is open to programs, the extension keeps Chrome from taking it out of memory by itself (Memory Saver). When that happens all the same (you do it yourself in `chrome://discards`), the extension is off in the tab that comes back: turn both on again.
+
 ## Options
 
 ```
@@ -222,6 +260,8 @@ The lines say which clicks, keys and frames took long on the page and how much o
 - The extension runs a call as soon as Gemini writes it, unless you set that tool to *Ask* there (Gemini MCP Bridge 0.12.0 and later; before, every call waited for your **Run**). What Gemini writes can come from a web page or a document it read ("prompt injection"): set `run_command` and `edit_file` (and `write_file`, where it is there) to *Ask* in the extension unless you watch closely. `--no-shell` and `--no-files` turn the tools off on this side.
 - Your instruction files, and the names and descriptions of your skills, go to the maker of the AI. The server sends the instruction file of the AI's own folder and of the working folder, and the frontmatter of each `SKILL.md`, to the client, which puts them into the chat (see [above](#the-ais-own-folder-instructions-and-skills)). Keep in them only what you would paste into the chat yourself, or start the server with `--no-instruction-files`. The same goes for the hooks of `--hooks`: they go to the AI whole, whatever `--no-instruction-files` says.
 
+- An agent that asks the chat (`/ask`) gets no tool of this server but `ask_web_chat`. The AI it asks does have the tools, and runs them by your settings in the extension. So an agent you allow little could have that AI do what it may not do itself. The tool's description forbids it, which is a rule and not a lock: open a tab to programs only while you want it, and set `run_command` and `edit_file` to *Ask* if that matters to you. What the agent writes goes to the maker of the chat's AI.
+
 ## Its first name
 
 Up to 0.6.0 this was the npm package `gemini-mcp-bridge-server`.
@@ -230,8 +270,8 @@ Up to 0.6.0 this was the npm package `gemini-mcp-bridge-server`.
 
 ```bash
 npm install
-npm run check   # types, lint, tests (tools, HTTP checks, pass-through servers, config, command line)
-npm run smoke   # build, then run dist/cli.js as users do: --version, token, no start without --home, start, tools/list
+npm run check   # types, lint, tests (tools, asking a chat, HTTP checks, pass-through servers, config, command line)
+npm run smoke   # build, then run dist/cli.js as users do: --version, token, no start without --home, start, tools/list at /mcp and /ask
 npm start -- --home .gemini --instructions GEMINI.md   # build and run dist/cli.js
 ```
 

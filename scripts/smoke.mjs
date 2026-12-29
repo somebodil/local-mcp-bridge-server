@@ -46,16 +46,18 @@ await new Promise((resolve, reject) => {
 }).catch((e) => fail(e.message));
 
 const headers = { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${token}` };
-const rpc = async (method, params = {}) => {
-  const res = await fetch(`http://127.0.0.1:${port}/mcp`, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+const rpc = async (method, params = {}, path = "/mcp") => {
+  const res = await fetch(`http://127.0.0.1:${port}${path}`, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
   return (await res.json()).result;
 };
 const init = await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "smoke", version: "1" } });
 const tools = (await rpc("tools/list")).tools.map((t) => t.name);
+const asked = (await rpc("tools/list", {}, "/ask")).tools.map((t) => t.name);
 server.kill("SIGTERM");
 rmSync(dir, { recursive: true, force: true });
 if (init?.serverInfo?.name !== name) fail(`initialize answered ${JSON.stringify(init)}`);
 // write_file only without bash (cmd.exe on Windows): elsewhere run_command writes files
 const expected = process.platform === "win32" ? "run_command,read_file,edit_file,write_file,list_directory" : "run_command,read_file,edit_file,list_directory";
 if (tools.join(",") !== expected) fail(`tools/list answered ${tools.join(",")}`);
-console.log(`smoke: ${version} on Node ${process.versions.node}: --version, token, no start without --home, start, tools/list all fine`);
+if (asked.join(",") !== "ask_web_chat") fail(`tools/list at /ask answered ${asked.join(",")}`);
+console.log(`smoke: ${version} on Node ${process.versions.node}: --version, token, no start without --home, start, tools/list (/mcp and /ask) all fine`);
