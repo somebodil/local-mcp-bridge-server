@@ -28,8 +28,9 @@ local-mcp-bridge-server <version>
    URL:    http://127.0.0.1:7341/ask
    Header: Authorization: Bearer 3q2-...
    Tools:  ask_web_chat
-   Needs:  the extension 0.15.0 or later, and in the chat's tab, under its
-           corner button, "Let programs on this computer write here" on
+   Needs:  the extension 0.15.0 or later (for a question in a new chat 0.16.0),
+           and in the chat's tab, under its corner button, "Let programs on
+           this computer write here" on
 
 From another computer, or through a forwarded port: the same with that address and port.
 
@@ -189,9 +190,11 @@ The agent gets one tool, `ask_web_chat`:
 |---|---|
 | `message` | The message. In the chat, the agent's name stands in front of it: `[Claude Code] ...`. |
 | `chat` | Which chat, when several tabs are open to programs. Without it, the call then lists them. |
+| `new_chat` | `true`: the message is the first of a new chat, opened in that tab. Without it, the conversation there goes on. With 0.19.0 and later, and Gemini MCP Bridge 0.16.0 or later. |
 | `timeout_seconds` | How long to wait for the answer: 600 by default, 5 to 3600. |
 
 - The message goes into the conversation in that tab, and you read along. It waits while you write there or the AI answers; your own text is never touched. In an empty conversation it is the first message, and the extension's instructions go with it as they do with yours.
+- The AI of the chat knows what was asked in the conversation before. The agent is told to set `new_chat` for a question that has nothing to do with it, or when you say so (*"ask Gemini in a new chat"*). The extension opens the chat, sees that it is empty, and only then writes; when it cannot, nothing is sent and the agent is told why. With an older extension, a message with `new_chat` is refused, not put into the old conversation.
 - The answer is the AI's last reply, as markdown. When the AI uses tools on the way, they run as always there (*Auto*, *Ask* or *Off* in the extension), and the agent gets the reply after them.
 - The agent is told at once when no tab is open to programs, when the tab is closed or the answer is stopped, and when the time is over.
 - After 20 messages in a row with nothing from you in the chat (an option of the extension), the next one is refused until you press **Let it go on** or write there yourself.

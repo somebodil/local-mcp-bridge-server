@@ -54,7 +54,7 @@ async function ask(c: Client, args: Record<string, unknown>, opts: { signal?: Ab
   return { text: texts(r), isError: r.isError === true };
 }
 
-type Waited = { message?: { id: string; from: string; text: string }; cancelled?: string };
+type Waited = { message?: { id: string; from: string; text: string; new_chat?: boolean; opened?: boolean }; cancelled?: string };
 /** A chat page as the extension plays it: each call of its own. */
 class PlayedPage {
   readonly chat: string;
@@ -254,6 +254,98 @@ describe("asking a chat page", () => {
     await settle();
     assert.match((await ask(c, { message: " " })).text, /"message" must be a string with something in it/);
     assert.match((await ask(c, { message: "x", timeout_seconds: "9" })).text, /"timeout_seconds" must be a number/);
+  });
+
+  it("hands over that a message is for a new chat, and says that the page opens one", async () => {
+    const page = new PlayedPage("h1");
+    const first = page.wait({ new_chat: true });
+    await settle();
+    const c = await client("/ask");
+    const seen: string[] = [];
+    const asked = ask(c, { message: "one", new_chat: true }, { onprogress: (p) => seen.push(p.message ?? "") });
+    const { message } = await first;
+    assert.deepEqual(message, { id: message?.id, from: "Claude Code", text: "one", new_chat: true });
+    page.wait({ new_chat: true, working_on: message?.id, state: "opening" }).catch(() => undefined);
+    await settle();
+    page.wait({ new_chat: true, working_on: message?.id, state: "answering" }).catch(() => undefined);
+    await settle();
+    await page.reply(message?.id ?? "", "yes");
+    assert.match((await asked).text, /yes$/);
+    assert.ok(seen.indexOf("Opening a new chat") >= 0 && seen.indexOf("Opening a new chat") < seen.indexOf("The chat's AI is answering"), seen.join(" | "));
+    // without it nothing of a new chat is said, and the page goes on in the same one
+    const next = page.wait({ new_chat: true });
+    const two = ask(c, { message: "two", new_chat: false });
+    const m2 = (await next).message;
+    assert.deepEqual(m2, { id: m2?.id, from: "Claude Code", text: "two" });
+    await page.reply(m2?.id ?? "", "ok");
+    await two;
+    page.wait({ new_chat: true }).catch(() => undefined);
+    await settle();
+    assert.match((await ask(c, { message: "x", new_chat: "yes" })).text, /"new_chat" must be true or false/);
+  });
+
+  it("does not send to the old conversation where the extension cannot open a new chat", async () => {
+    const page = new PlayedPage("i1");
+    const first = page.wait({ wait_seconds: 1 });
+    await settle();
+    const c = await client("/ask");
+    const r = await ask(c, { message: "one", new_chat: true });
+    assert.equal(r.isError, true);
+    assert.match(r.text, /^Not sent: .*Gemini MCP Bridge 0\.16\.0 or later.*update the extension/);
+    assert.deepEqual(await first, {}, "the page heard nothing of it");
+    // without it the same page is asked as before
+    const next = page.wait();
+    const two = ask(c, { message: "two" });
+    await page.reply((await next).message?.id ?? "", "yes");
+    assert.match((await two).text, /yes$/);
+  });
+
+  it("gives the message again, once, to a page that was loaded anew while it opened a new chat", async () => {
+    const page = new PlayedPage("j1");
+    const opens = { new_chat: true };
+    const c = await client("/ask");
+    const begin = async (text: string) => {
+      const first = page.wait(opens);
+      await settle();
+      const asked = ask(c, { message: text, new_chat: true });
+      const id = (await first).message?.id;
+      page.wait({ ...opens, working_on: id, state: "opening" }).catch(() => undefined);
+      await settle();
+      // the new page knows of no message
+      const again = (await page.wait(opens)).message;
+      assert.deepEqual(again, { id, from: "Claude Code", text, new_chat: true, opened: true });
+      return { asked, id };
+    };
+    const one = await begin("one");
+    await page.wait({ ...opens, working_on: one.id, state: "answering", wait_seconds: 0 });
+    await page.reply(one.id ?? "", "yes");
+    assert.match((await one.asked).text, /yes$/);
+    // a second time it is given up, and said not to be in the chat
+    const two = await begin("two");
+    await page.wait({ ...opens, working_on: two.id, state: "opening", wait_seconds: 0 });
+    page.wait(opens).catch(() => undefined);
+    const r = await two.asked;
+    assert.equal(r.isError, true);
+    assert.match(r.text, /^Not sent: .*loaded anew again/);
+  });
+
+  it("says that nothing was sent when the time is over, or the page is closed, before a new chat is open", async () => {
+    const page = new PlayedPage("k1");
+    const opens = { new_chat: true };
+    const c = await client("/ask");
+    const begin = async (args: object) => {
+      const first = page.wait(opens);
+      await settle();
+      const asked = ask(c, { message: "one", new_chat: true, ...args });
+      page.wait({ ...opens, working_on: (await first).message?.id, state: "opening" }).catch(() => undefined);
+      return asked;
+    };
+    assert.match((await begin({ timeout_seconds: 5 })).text, /within 5 s\. The message was not sent: no new chat was open yet/);
+    const closed = begin({});
+    await settle();
+    await settle(); // the page has said by now that it opens a new chat
+    await page.wait({ leaving: true });
+    assert.match((await closed).text, /closed or turned off before the message went in/);
   });
 
   it("knows a program by its session id alone", () => {

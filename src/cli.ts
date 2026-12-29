@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { stopAllCommands } from "./builtin.ts";
-import { ASK_PATH, ASK_TOOL } from "./chats.ts";
+import { ASK_PATH, ASK_TOOL, NEW_CHAT_VERSION } from "./chats.ts";
 import { defaultConfigPath, loadConfig, validPort } from "./config.ts";
 import { listen } from "./http.ts";
 import { hooksLine, hooksPath } from "./hooks.ts";
@@ -111,8 +111,9 @@ function roles(port: number, token: string | undefined, { again, tools }: { agai
     `   URL:    ${at}${ASK_PATH}`,
     `   Header: ${bearer}`,
     `   Tools:  ${ASK_TOOL}`,
-    "   Needs:  the extension 0.15.0 or later, and in the chat's tab, under its",
-    '           corner button, "Let programs on this computer write here" on',
+    `   Needs:  the extension 0.15.0 or later (for a question in a new chat ${NEW_CHAT_VERSION}),`,
+    '           and in the chat\'s tab, under its corner button, "Let programs on',
+    '           this computer write here" on',
     "",
     "From another computer, or through a forwarded port: the same with that address and port.",
   ];
