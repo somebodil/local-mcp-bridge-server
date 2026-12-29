@@ -1,32 +1,40 @@
 name: Release
 
 # A release is built here and not on the machine of a developer, so that its files come with an attestation:
-# a signed statement of the commit and the workflow they were built from. The tarball is what npm publishes.
+# a signed statement of the commit and the workflow they were built from. npm gets the tarball of the release
+# from here too, without a token: it trusts this workflow, by its file name (Trusted Publisher in the settings
+# of the package on npm). A run that failed can be run again: what is out already is left as it is.
 on:
   push:
     tags:
       - "[0-9]+.[0-9]+.[0-9]+"
 
-permissions:
-  contents: write
-  id-token: write
-  attestations: write
-  artifact-metadata: write
+permissions: {}
 
 jobs:
   release:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: npm
+          # Nothing that another run left behind goes into a release
+          package-manager-cache: false
       - name: Check that the tag is the version in package.json
         run: test "$(jq -r .version package.json)" = "$GITHUB_REF_NAME"
       - run: npm ci
       - run: npm run check
       - run: npm pack
+      - name: Check that the packed program starts and tells this version
+        run: |
+          npm install --prefix "$RUNNER_TEMP/packed" "./local-mcp-bridge-server-$GITHUB_REF_NAME.tgz"
+          test "$("$RUNNER_TEMP/packed/node_modules/.bin/local-mcp-bridge-server" --version)" = "$GITHUB_REF_NAME"
       - uses: actions/attest@v4
         with:
           subject-path: local-mcp-bridge-server-${{ github.ref_name }}.tgz
@@ -34,8 +42,28 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then echo "The release is there"; exit 0; fi
           # The checkout has the commit of the tag, but not always its message
           git fetch --force origin "+refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
           git tag --list "$GITHUB_REF_NAME" --format="%(contents)" > "$RUNNER_TEMP/notes.md"
           gh release create "$GITHUB_REF_NAME" "local-mcp-bridge-server-$GITHUB_REF_NAME.tgz" \
             --verify-tag --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"
+
+  npm:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Publish the tarball of the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -n "$(npm view "local-mcp-bridge-server@$GITHUB_REF_NAME" version 2> /dev/null)" ]; then echo "npm has it"; exit 0; fi
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern "*.tgz"
+          npm publish "./local-mcp-bridge-server-$GITHUB_REF_NAME.tgz" --access public
