@@ -5,7 +5,6 @@ type: meta
 ## 규칙
 
 - 고친 뒤 확인: `npm run smoke`.
-- npm에 올리는 tgz: 버전의 태그로 GitHub Actions가 만든 릴리스의 것 그대로 (`gh release download <태그> -R <이 리포> -p '*.tgz'`).
 
 ## 목록
 
