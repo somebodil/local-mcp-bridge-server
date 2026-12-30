@@ -291,6 +291,25 @@ describe("tools", () => {
     assert.doesNotMatch(await off.instructions(), /Files in the working folder/);
   });
 
+  it("names no files of the home folder where that or the working folder goes by a link, nor of a folder that holds it", { skip: WIN && "links need rights on Windows" }, async () => {
+    const home = join(dir, "homes", "me");
+    mkdirSync(home, { recursive: true });
+    writeFileSync(join(home, "secret-plan.txt"), "");
+    const link = join(dir, "linked-homes");
+    symlinkSync(join(dir, "homes"), link);
+    for (const [work, at] of [
+      [home, home],
+      [home, join(link, "me")],
+      [join(link, "me"), home],
+      [join(dir, "homes"), home],
+      [link, home],
+    ])
+      assert.equal(await workspaceFiles(work, at), "", `${work} with the home folder ${at}`);
+    // a project in it is one
+    mkdirSync(join(home, "project"));
+    assert.equal(await workspaceFiles(join(link, "me", "project"), home), "Files in the working folder now: none.");
+  });
+
   it("sends the file list at each hello, but not to an extension that would take each new file for new tools", async () => {
     const hello = async (name: string, version: string) => {
       const c = new Client({ name, version });
@@ -450,6 +469,39 @@ describe("tools", () => {
     assert.ok(both.text.includes("line 150 ---") && !both.text.includes("cut from the middle"));
   });
 
+  it("saves outputs only in a folder of the user's own, and says so when it cannot", { skip: WIN && "no file modes on Windows" }, () => {
+    const run = (tmp: string) => {
+      const js = `const { callBuiltin } = await import(${JSON.stringify(join(import.meta.dirname, "builtin.ts"))});
+        const r = await callBuiltin("run_command", { command: "head -c 300000 /dev/zero | tr '\\\\0' y" }, ${JSON.stringify(dir)});
+        process.stdout.write(r.content[0].text);`;
+      return execFileSync(process.execPath, ["--input-type=module", "-e", js], { env: { ...process.env, TMPDIR: tmp }, encoding: "utf8" });
+    };
+    const own = `local-mcp-bridge-server-${process.getuid?.()}`;
+    // a $ in the path is no pattern of replace()
+    const good = join(dir, "tmp $' $& ok");
+    mkdirSync(good);
+    const ok = run(good);
+    const file = ok.split("\n")[1].replace(/^.* is in /, "");
+    assert.ok(file.startsWith(join(good, own, "output")), ok.slice(0, 300));
+    assert.equal(statSync(file).size, 300_000);
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+    assert.equal(statSync(join(good, own)).mode & 0o777, 0o700);
+    assert.ok(ok.includes("100,000 characters cut from the middle; the whole output is in the file named above]"));
+    // others may write in it: another user made it before
+    const bad = join(dir, "tmp-open");
+    mkdirSync(join(bad, own), { recursive: true });
+    chmodSync(join(bad, own), 0o777);
+    // a link to a folder elsewhere
+    const linked = join(dir, "tmp-link");
+    mkdirSync(linked);
+    symlinkSync(good, join(linked, own));
+    for (const tmp of [bad, linked]) {
+      const said = run(tmp);
+      assert.ok(said.startsWith(`exit code: 0\n(The whole output could not be saved: ${join(tmp, own)} belongs to another user, or others may write in it)\n--- stdout ---\nyyy`), said.slice(0, 300));
+      assert.ok(said.includes("100,000 characters cut from the middle]") && !said.includes("named above"));
+    }
+  });
+
   it("edits part of a file in place, once or everywhere", async () => {
     const f = join(dir, "edit.txt");
     writeFileSync(f, "one\ntwo\nthree\nfour\nfive\nsix\n");
@@ -488,6 +540,18 @@ describe("tools", () => {
     const results = await Promise.all(n.map((i) => call("edit_file", { path: f, old_string: `k${i} = 0`, new_string: `k${i} = 1` })));
     assert.ok(results.every((r) => !r.isError));
     assert.equal(readFileSync(f, "utf8"), n.map((i) => `k${i} = 1\n`).join(""));
+  });
+
+  it("writes and edits a file one after the other when both are sent at once", async () => {
+    const path = join(dir, "turns.txt");
+    const big = "x".repeat(2_000_000);
+    writeFileSync(path, `old ${big}`);
+    const [edited, wrote] = await Promise.all([
+      callBuiltin("edit_file", { path, old_string: "old ", new_string: "new " }, dir),
+      callBuiltin("write_file", { path, content: "the end\n", append: true }, dir),
+    ]);
+    assert.ok(!edited.isError && !wrote.isError, textOf(edited).slice(0, 200) + textOf(wrote));
+    assert.equal(readFileSync(path, "utf8"), `new ${big}the end\n`);
   });
 
   it("does not edit a file that is not UTF-8: what it cannot read would be lost", async () => {
@@ -1223,5 +1287,25 @@ describe("command line", () => {
     assert.equal(after.port, before.port);
     assert.notEqual(after.token, before.token);
     assert.ok(!out.includes(after.token) && !out.includes(before.token), "the token is in what goes to a file or a pipe");
+  });
+
+  it("stops the commands that run when it is stopped, also by its window being closed", { skip: WIN && "no signals on Windows" }, async () => {
+    for (const signal of ["SIGHUP", "SIGTERM", "SIGINT"] as const) {
+      const p = spawn(process.execPath, [CLI, "--home", dir, "--instructions", "GEMINI.md", "--config", path, "--port", "47125"], { cwd: dir });
+      const ended = new Promise<number | null>((r) => p.on("close", r));
+      await new Promise<void>((r) => p.stdout.on("data", (c: Buffer) => c.toString().includes("Hooks:") && r()));
+      const { token } = JSON.parse(readFileSync(path, "utf8")) as { token: string };
+      const pidFile = join(dir, `pid-${signal}`);
+      const c = await connect(token, "http://127.0.0.1:47125/mcp");
+      const answer = c.callTool({ name: "run_command", arguments: { command: `echo $$ > ${pidFile}.new; mv ${pidFile}.new ${pidFile}; sleep 600; true` } }).catch(() => undefined);
+      while (!existsSync(pidFile)) await new Promise((r) => setTimeout(r, 20));
+      const pid = Number(readFileSync(pidFile, "utf8"));
+      process.kill(pid, 0);
+      p.kill(signal);
+      assert.equal(await ended, 0, signal);
+      await answer;
+      await c.close();
+      assert.throws(() => process.kill(pid, 0), signal);
+    }
   });
 });

@@ -69,7 +69,7 @@ export const NEW_CHAT_VERSION = "0.16.0";
 export const STOP_VERSION = "0.18.0";
 
 /** The times a test makes shorter. */
-export interface ChatTimes {
+interface ChatTimes {
   notIn: number;
   stop: number;
 }
@@ -255,7 +255,7 @@ const REPLY: Tool = {
 export const ASK_INSTRUCTIONS = `These tools ask the AI of a chat page open in the user's browser: ${SEND_TOOL} sends a message and returns its id at once, ${STATUS_TOOL} (with wait_seconds) says when it is finished, ${READ_TOOL} gives the answer, ${STOP_TOOL} ends it. They are for asking that AI; they are no way to run things on this computer.`;
 
 /** What a call of a program has besides its arguments. */
-export interface AskContext {
+interface AskContext {
   /** The name of the program, as its client gave it. */
   from: string;
   signal?: AbortSignal;

@@ -21,7 +21,7 @@ const MAX_SKILLS = 200;
 /** The index as a whole: past this, the skills that are left are named without their descriptions. */
 const SKILLS_CHARS = 12_000;
 
-export interface Skill {
+interface Skill {
   name: string;
   description: string;
   /** Its SKILL.md. */

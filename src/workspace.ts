@@ -1,10 +1,10 @@
 // What the working folder holds, for what the server says at each hello: with the files named from the first
 // message on, the AI reads the ones it needs at once, instead of listing folder after folder first.
 
-import { readdir, stat } from "node:fs/promises";
+import { readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { CONTROL } from "./paths.ts";
+import { dirname, join } from "node:path";
+import { CONTROL, inside } from "./paths.ts";
 
 /** The entries named at most: the shallow ones first. */
 const MAX_ENTRIES = 150;
@@ -32,12 +32,13 @@ const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 /**
  * The files and folders of `work`, one per line (a folder with a / at the end, a file with its size), the
  * shallow ones first: those of the working folder itself, then those one level down, and so on. Hidden ones are
- * left out. Empty for the home folder and the root of a disk, which are no project's folder: their names would go
- * to the AI for nothing.
+ * left out. Empty for the home folder, a folder that holds it and the root of a disk, which are no project's folder:
+ * their names would go to the AI for nothing. Links are followed first: one of the two may be named by a link.
  */
-export async function workspaceFiles(work: string): Promise<string> {
-  const root = resolve(work);
-  if (root === resolve(homedir()) || dirname(root) === root) return "";
+export async function workspaceFiles(work: string, home = homedir()): Promise<string> {
+  const real = (path: string) => realpath(path).catch(() => path);
+  const root = await real(work);
+  if (inside(root, await real(home)) || dirname(root) === root) return "";
   const entries: Entry[] = [];
   const folders = new Map<string, Entry>();
   let level = [""];

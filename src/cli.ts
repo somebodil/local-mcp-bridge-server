@@ -47,7 +47,8 @@ Options:
                    Without the AI's instruction files and the names and descriptions of its skills in what it is
                    told, only where they are (they are not sent with --no-files either)
   --no-file-list   Without the names of the files in the working folder in what the AI is told at the start
-                   of a conversation (never sent for the home folder; nor with --no-shell and --no-files)
+                   of a conversation (never sent for the home folder or one that holds it; nor with --no-shell and
+                   --no-files)
   --hooks <file or folder>
                    Hooks the AI must keep: the file, or the files of the folder, go to it as they are at the start
                    of each conversation, with the rule that they hold for each of its tool calls, as if they ran,
@@ -167,7 +168,10 @@ async function main(): Promise<void> {
   process.stdout.on("error", () => undefined);
   // a mistake of the server's own is said at once; one request's failure never ends the server (http.ts)
   process.on("unhandledRejection", (e) => log.error(`unexpected failure: ${stackOf(e)}`));
-  process.on("uncaughtExceptionMonitor", (e) => log.error(`the server stops on an error of its own: ${e.stack ?? e.message}`));
+  process.on("uncaughtExceptionMonitor", (e) => {
+    log.error(`the server stops on an error of its own: ${e.stack ?? e.message}`);
+    stopAllCommands();
+  });
   const hub = new Hub({ ...config, tools }, log, work, { own, instructionFiles: !values["no-instruction-files"], fileList: !values["no-file-list"], hooks });
   // the port first: a second instance learns at once that it is taken
   const perfLog = perfLogPath(path);
@@ -187,8 +191,8 @@ async function main(): Promise<void> {
     await hub.close();
     process.exit(0);
   };
-  process.on("SIGINT", () => void stop());
-  process.on("SIGTERM", () => void stop());
+  // SIGHUP: the server's window was closed
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => void stop());
 
   await hub.start();
   const names = hub.listTools().map((t) => t.name);
@@ -214,7 +218,7 @@ async function main(): Promise<void> {
     `   Config: ${path}${created ? " (new)" : ""}`,
     `   Perf:   ${perfLog} (the extension's performance log, when it is on)`,
     `   Folder: ${work} (the working folder: commands start here, and relative paths)`,
-    `   Files:  ${hub.sendsFileList ? (listed ? "their names go to the AI at the start of each conversation (--no-file-list: not)" : "not named to the AI (the home folder, or the root of a disk)") : "not named to the AI (turned off)"}`,
+    `   Files:  ${hub.sendsFileList ? (listed ? "their names go to the AI at the start of each conversation (--no-file-list: not)" : "not named to the AI (the home folder, a folder that holds it, or the root of a disk)") : "not named to the AI (turned off)"}`,
     `   Home:   ${own.dir} (the AI's own folder; its instruction file: ${own.file})`,
     `   Told:   ${hub.sendsInstructionFiles ? (told.length ? `${told.join(", ")} (go to the AI, with what they import)` : `no ${own.file} in ${own.dir} or in the working folder now`) : "no instruction files (turned off)"}`,
     `   Skills: ${

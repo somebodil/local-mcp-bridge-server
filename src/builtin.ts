@@ -1,13 +1,15 @@
 // The tools the server has by itself: a shell and the file system of this computer.
 
 import { isUtf8 } from "node:buffer";
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { accessSync, constants, createWriteStream, mkdirSync, type WriteStream } from "node:fs";
+import { accessSync, constants, createWriteStream, lstatSync, mkdirSync, type WriteStream } from "node:fs";
 import { appendFile, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { arch, homedir, platform, release, tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import type { Readable } from "node:stream";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
+import { consoleEncoding, LineDecoder } from "./code-page.ts";
 import { message, oneLine, printable, silent, type Logger } from "./log.ts";
 import { linesOf, loosePlaces, nearest, places, unescaped } from "./match.ts";
 import { NAME } from "./name.ts";
@@ -18,8 +20,12 @@ const OUTPUT_PART = 100_000;
 const SAVE_FROM = 2_000;
 /** A saved output stops growing here (a command that prints without end). */
 const SAVE_LIMIT = 50 * 1024 * 1024;
+/** The user's number, where there is one (not on Windows, whose temporary folder is the user's own). */
+const UID = process.getuid?.();
+/** The server's temporary folder. On Linux all users share /tmp: one folder for each of them. */
+const TEMP_DIR = join(tmpdir(), UID === undefined ? NAME : `${NAME}-${UID}`);
 /** Where the outputs are saved; each is deleted a day later (at a save, at most once an hour). */
-const OUTPUT_DIR = join(tmpdir(), NAME, "output");
+const OUTPUT_DIR = join(TEMP_DIR, "output");
 const SAVED_FOR_MS = 24 * 60 * 60 * 1000;
 const READ_LIMIT = 4 * 1024 * 1024;
 const LIST_LIMIT = 1000;
@@ -269,7 +275,7 @@ export async function callBuiltin(name: string, args: Record<string, unknown>, w
         log.info(`creating the folders of ${printable(path)} if missing`);
         await mkdir(dirname(path), { recursive: true });
         log.info(`${append ? "appending" : "writing"} ${bytes} bytes to ${printable(path)}`);
-        await (append ? appendFile : writeFile)(path, content);
+        await inTurn(path, () => (append ? appendFile : writeFile)(path, content));
         return text(`${append ? "Added" : "Wrote"} ${bytes} bytes to ${path}.`);
       }
       case "list_directory": {
@@ -339,17 +345,17 @@ function notThere(path: string, content: string, old: string): string {
   );
 }
 
-/** The last edit of each file that is being edited. */
-const edits = new Map<string, Promise<CallToolResult>>();
+/** The last change of each file that is being changed. */
+const changes = new Map<string, Promise<unknown>>();
 
-/** Runs an edit once those of the same file before it are done: two at once would each write the file without the other's change. */
-async function inTurn(path: string, edit: () => Promise<CallToolResult>): Promise<CallToolResult> {
-  const mine = (edits.get(path) ?? Promise.resolve()).then(edit, edit);
-  edits.set(path, mine);
+/** Runs a change once those of the same file before it are done: two at once would each write the file without the other's. */
+async function inTurn<T>(path: string, change: () => Promise<T>): Promise<T> {
+  const mine = (changes.get(path) ?? Promise.resolve()).then(change, change);
+  changes.set(path, mine);
   try {
     return await mine;
   } finally {
-    if (edits.get(path) === mine) edits.delete(path);
+    if (changes.get(path) === mine) changes.delete(path);
   }
 }
 
@@ -471,12 +477,19 @@ class Kept {
     if (this.tail.length > 2 * OUTPUT_PART) this.tail = this.tail.slice(-OUTPUT_PART);
   }
 
-  text(): string {
+  /** `saved`: the result names a file with the whole output. */
+  text(saved: boolean): string {
     const tail = this.tail.slice(-OUTPUT_PART);
     const cut = this.total - this.head.length - tail.length;
     if (cut <= 0) return this.head + tail;
-    return `${this.head}\n...[${cut.toLocaleString("en-US")} characters cut from the middle; the whole output is in the file named above]\n${tail}`;
+    return `${this.head}\n...[${cut.toLocaleString("en-US")} characters cut from the middle${saved ? "; the whole output is in the file named above" : ""}]\n${tail}`;
   }
+}
+
+/** Where the whole output of a command is: the line that names the file, or says why there is none ("": not worth one). */
+interface SavedAs {
+  saved: boolean;
+  note: string;
 }
 
 /**
@@ -518,6 +531,9 @@ class Saved {
   private open(): void {
     try {
       mkdirSync(OUTPUT_DIR, { recursive: true, mode: 0o700 });
+      const dir = lstatSync(TEMP_DIR);
+      // made by another user before this one, under this user's name: they could read and change what is saved there
+      if (UID !== undefined && (!dir.isDirectory() || dir.uid !== UID || dir.mode & 0o022)) throw new Error(`${TEMP_DIR} belongs to another user, or others may write in it`);
       this.path = join(OUTPUT_DIR, `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomBytes(3).toString("hex")}.txt`);
       this.stream = createWriteStream(this.path, { mode: 0o600 });
       this.stream.on("error", (e) => {
@@ -544,14 +560,15 @@ class Saved {
     this.stream.write(chunk);
   }
 
-  /** The line that names the file for the result, once the file is written; "" when nothing was saved. */
-  async close(): Promise<string> {
+  /** Once the file is written: what the result says of it. */
+  async close(): Promise<SavedAs> {
     const stream = this.stream;
-    if (!stream) return this.failed ? `(The whole output could not be saved: ${this.failed})` : "";
-    await new Promise<void>((r) => stream.end(r));
-    if (this.failed) return `(The whole output could not be saved: ${this.failed})`;
+    if (stream) await new Promise<void>((r) => stream.end(r));
+    if (this.failed) return { saved: false, note: `(The whole output could not be saved: ${this.failed})` };
+    if (!stream) return { saved: false, note: "" };
     const lines = this.lines + (this.endsWithNewline ? 0 : 1);
-    return `The whole output (${this.size.toLocaleString("en-US")} characters, ${lines.toLocaleString("en-US")} line${lines === 1 ? "" : "s"}${this.full ? `, saved up to ${SAVE_LIMIT / 1024 / 1024} MB` : ""}), stdout and stderr as they came, is in ${this.path}`;
+    const note = `The whole output (${this.size.toLocaleString("en-US")} characters, ${lines.toLocaleString("en-US")} line${lines === 1 ? "" : "s"}${this.full ? `, saved up to ${SAVE_LIMIT / 1024 / 1024} MB` : ""}), stdout and stderr as they came, is in ${this.path}`;
+    return { saved: true, note };
   }
 }
 
@@ -622,16 +639,21 @@ function killTree(child: ChildProcess): void {
   for (const pid of others) kill(pid);
 }
 
+/** Stops every command that runs, as the server ends. */
 export function stopAllCommands(): void {
-  for (const child of running) killTree(child);
+  if (WIN) {
+    // waited for: with this process, Windows ends what it started itself, a taskkill still at work too
+    const pids = [...running].flatMap((c) => (c.pid ? ["/pid", String(c.pid)] : []));
+    if (pids.length) spawnSync("taskkill", [...pids, "/T", "/F"], { windowsHide: true, stdio: "ignore", timeout: 4000 });
+  } else for (const child of running) killTree(child);
   running.clear();
 }
 
-/** A command's result: how it ended, then the start and the end of its stdout and of its stderr. */
-function commandText(head: string, out: Kept, err: Kept): string {
-  const parts = [head];
-  if (out.total) parts.push(`--- stdout ---\n${out.text().replace(/\n$/, "")}`);
-  if (err.total) parts.push(`--- stderr ---\n${err.text().replace(/\n$/, "")}`);
+/** A command's result: how it ended, where its whole output is, then the start and the end of its stdout and of its stderr. */
+function commandText(head: string, out: Kept, err: Kept, { saved, note }: SavedAs): string {
+  const parts = note ? [head, note] : [head];
+  if (out.total) parts.push(`--- stdout ---\n${out.text(saved).replace(/\n$/, "")}`);
+  if (err.total) parts.push(`--- stderr ---\n${err.text(saved).replace(/\n$/, "")}`);
   if (!out.total && !err.total) parts.push("(no output)");
   return parts.join("\n");
 }
@@ -642,6 +664,9 @@ function longer(limitMs: number): string {
   const background = RUNS_BASH ? "start it in the background with its output in a file (nohup COMMAND > FILE 2>&1 &), and read the file in later calls" : "";
   return ` If it needs longer: ${[more, background].filter(Boolean).join(", or ")}.`;
 }
+
+/** What the console of a command writes in on Windows: looked up at the first output that is no UTF-8. */
+let windowsEncoding: string | undefined;
 
 /**
  * Runs one command line. The result is ready when the shell exits, not when every process holding its output
@@ -682,38 +707,41 @@ async function runCommand(command: string, dir: string, timeoutSec: number, sign
     const saved = new Saved(log);
     let stopped: "" | "time" | "cancel" = "";
     let finished = false;
-    child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (c: string) => {
-      out.add(c);
-      saved.add(c);
-    });
-    child.stderr.on("data", (c: string) => {
-      err.add(c);
-      saved.add(c);
-    });
-    const finish = (result: CallToolResult) => {
+    /** Adds what comes in a stream to the result and the file; returns what adds the rest of it at the end. */
+    const read = (stream: Readable, kept: Kept): (() => void) => {
+      const add = (chunk: string) => {
+        if (!chunk) return;
+        kept.add(chunk);
+        saved.add(chunk);
+      };
+      if (!WIN) {
+        stream.setEncoding("utf8").on("data", add);
+        return () => undefined;
+      }
+      const decoder = new LineDecoder(() => (windowsEncoding ??= consoleEncoding(SHELL)));
+      stream.on("data", (c: Buffer) => add(decoder.add(c)));
+      return () => add(decoder.end());
+    };
+    const rests = [read(child.stdout, out), read(child.stderr, err)];
+    const finish = (result: (file: SavedAs) => CallToolResult) => {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
       running.delete(child);
+      for (const addRest of rests) addRest();
       child.stdout.destroy();
       child.stderr.destroy();
       if (script) void rm(dirname(script), { recursive: true, force: true }).catch((e: unknown) => log.warn(`could not delete ${script}: ${message(e)}`));
       // the file is complete before the answer names it
-      void saved.close().then((note) => {
-        const r = result.content[0];
-        if (note && r?.type === "text") r.text = r.text.replace("\n", `\n${note}\n`);
-        done(result);
-      });
+      void saved.close().then((file) => done(result(file)));
     };
     // called by the close, by the exit 200 ms later and by a stop 1 s later: the first one answers
     const report = (code: number | null, sig: NodeJS.Signals | null) => {
       if (finished) return;
       const head =
         stopped === "time" ? `Stopped after ${limitMs / 1000} s (time limit).${longer(limitMs)}` : stopped === "cancel" ? "Stopped: the call was cancelled." : `exit code: ${code ?? sig}`;
-      finish(text(commandText(head, out, err), stopped !== ""));
+      finish((file) => text(commandText(head, out, err, file), stopped !== ""));
     };
     const stop = (why: "time" | "cancel") => {
       stopped = why;
@@ -728,7 +756,7 @@ async function runCommand(command: string, dir: string, timeoutSec: number, sign
     const timer = setTimeout(() => stop("time"), limitMs);
     const onAbort = () => stop("cancel");
     signal?.addEventListener("abort", onAbort, { once: true });
-    child.on("error", (e) => finish(text(`Could not start ${SHELL}: ${e.message}`, true)));
+    child.on("error", (e) => finish(() => text(`Could not start ${SHELL}: ${e.message}`, true)));
     // output still in the pipes arrives right after the exit; background processes may hold them for good
     child.on("exit", (code, sig) =>
       setTimeout(() => {

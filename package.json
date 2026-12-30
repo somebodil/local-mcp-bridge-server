@@ -43,6 +43,7 @@
     "mdast-util-from-markdown": "2.1.0"
   },
   "devDependencies": {
+    "@types/mdast": "4.0.4",
     "@types/node": "26.6.6",
     "esbuild": "0.28.2",
     "eslint": "9.39.5",

@@ -32,7 +32,7 @@ const SLOW_BODY_MS = 5_000;
 /** How much of a reply is kept to see whether it is a JSON-RPC error. */
 const REPLY_KEEP = 64 * 1024;
 
-export interface ListenOptions {
+interface ListenOptions {
   port: number;
   token: string;
   /** Where each request, the steps of its work and its reply are said. */
@@ -174,6 +174,9 @@ async function readBody(req: IncomingMessage, limit: number): Promise<string | n
   return size > limit ? null : Buffer.concat(chunks).toString("utf8");
 }
 
+/** The messages of a body: one, or a batch. */
+const messagesIn = (body: unknown): unknown[] => (Array.isArray(body) ? body : [body]);
+
 /** A client as its initialize message names it. */
 interface Hello {
   name: string;
@@ -183,7 +186,7 @@ interface Hello {
 
 /** Who says hello in a body (the client of an initialize message), or undefined when no one does. */
 function helloIn(body: unknown): Hello | undefined {
-  for (const m of Array.isArray(body) ? body : [body]) {
+  for (const m of messagesIn(body)) {
     if (typeof m !== "object" || m === null || (m as { method?: unknown }).method !== "initialize") continue;
     const client = (m as { params?: { clientInfo?: { name?: unknown; version?: unknown; title?: unknown } } }).params?.clientInfo;
     const text = (v: unknown) => (typeof v === "string" ? v : "");
@@ -208,14 +211,14 @@ function takes(client: { name: string; version: string }): { own: boolean; files
 /** Whether a body has a call of `tool`. */
 const callsTool = (body: unknown, tool: string | undefined): boolean =>
   tool !== undefined &&
-  (Array.isArray(body) ? body : [body]).some((m) => {
+  messagesIn(body).some((m) => {
     const call = m as { method?: unknown; params?: { name?: unknown } } | null;
     return call?.method === "tools/call" && call.params?.name === tool;
   });
 
 /** What a body asks for, on one line: the method of each message, and for a tool call the tool and its arguments. */
 function describe(body: unknown): string {
-  return (Array.isArray(body) ? body : [body])
+  return messagesIn(body)
     .map((m) => {
       if (typeof m !== "object" || m === null) return "not a JSON-RPC message";
       const { method, params } = m as { method?: unknown; params?: Record<string, unknown> };
@@ -238,7 +241,7 @@ function rpcErrors(text: string): string[] {
     return [];
   }
   const out: string[] = [];
-  for (const m of Array.isArray(v) ? v : [v]) {
+  for (const m of messagesIn(v)) {
     const e = (m as { error?: { code?: unknown; message?: unknown } } | null)?.error;
     if (e) out.push(`${String(e.code)} ${oneLine(String(e.message), 200)}`);
   }
