@@ -32,7 +32,7 @@
     "build": "tsc --noEmit && node scripts/build.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
-    "test": "node --test \"src/**/*.test.ts\"",
+    "test": "node --import ./test/temp.mjs --test \"src/**/*.test.ts\"",
     "check": "npm run typecheck && npm run lint && npm test",
     "start": "node scripts/build.mjs && node dist/cli.js",
     "smoke": "node scripts/build.mjs && node scripts/smoke.mjs",
