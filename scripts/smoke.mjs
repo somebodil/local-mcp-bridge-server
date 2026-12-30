@@ -59,5 +59,5 @@ if (init?.serverInfo?.name !== name) fail(`initialize answered ${JSON.stringify(
 // write_file only without bash (cmd.exe on Windows): elsewhere run_command writes files
 const expected = process.platform === "win32" ? "run_command,read_file,edit_file,write_file,list_directory" : "run_command,read_file,edit_file,list_directory";
 if (tools.join(",") !== expected) fail(`tools/list answered ${tools.join(",")}`);
-if (asked.join(",") !== "ask_web_chat") fail(`tools/list at /ask answered ${asked.join(",")}`);
+if (asked.join(",") !== "chat_send,chat_status,chat_read,chat_stop") fail(`tools/list at /ask answered ${asked.join(",")}`);
 console.log(`smoke: ${version} on Node ${process.versions.node}: --version, token, no start without --home, start, tools/list (/mcp and /ask) all fine`);

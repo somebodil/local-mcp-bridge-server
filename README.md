@@ -27,8 +27,8 @@ local-mcp-bridge-server <version>
    For another MCP client, add a server of type HTTP:
    URL:    http://127.0.0.1:7341/ask
    Header: Authorization: Bearer 3q2-...
-   Tools:  ask_web_chat
-   Needs:  the extension 0.15.0 or later (for a question in a new chat 0.16.0),
+   Tools:  chat_send, chat_status, chat_read, chat_stop
+   Needs:  the extension 0.15.0 or later (to open a new chat 0.16.0, to stop 0.18.0),
            and in the chat's tab, under its corner button, "Let programs on
            this computer write here" on
 
@@ -53,7 +53,7 @@ Leave the window open while you use the extension. Every request shows up there 
 
 | Tool | What it does |
 |---|---|
-| `run_command` | Runs a command line with `bash -c` (`cmd.exe` on Windows; `$SHELL` only when there is no bash), with a time limit (60 s by default, at most 600 s). Returns the exit code, stdout and stderr. Output over 2,000 characters is also saved whole to a file (stdout and stderr as they came, readable only by you, deleted a day later), and the result names it under the exit code with its number of lines; past 100,000 characters, the result keeps that many of the start and of the end of each of stdout and stderr, and says how much of the middle it cut. Gemini is told to write bash syntax only. It writes new files with it too: a here-document (`cat > FILE <<'GMB_EOF'` ... `GMB_EOF`) writes each line as it is, and code in another language goes into a file this way and runs in the same command, one round instead of two. A command line over 100 KB runs from a temporary script file (Linux takes at most 128 KiB in one argument). Python prints as it goes (`PYTHONUNBUFFERED=1`, unless you set it otherwise): a command stopped at its time limit still shows what it printed. That result also says what to do when a command needs longer: a larger `timeout_seconds`, or running it in the background with its output in a file. |
+| `run_command` | Runs a command line with `bash -c` (`cmd.exe` on Windows; `$SHELL` only when there is no bash), with a time limit (60 s by default, at most 600 s). Stopped, by that limit or because the call was given up, it ends with the processes under it, also those in a process group of their own. Returns the exit code, stdout and stderr. Output over 2,000 characters is also saved whole to a file (stdout and stderr as they came, readable only by you, deleted a day later), and the result names it under the exit code with its number of lines; past 100,000 characters, the result keeps that many of the start and of the end of each of stdout and stderr, and says how much of the middle it cut. Gemini is told to write bash syntax only. It writes new files with it too: a here-document (`cat > FILE <<'GMB_EOF'` ... `GMB_EOF`) writes each line as it is, and code in another language goes into a file this way and runs in the same command, one round instead of two. A command line over 100 KB runs from a temporary script file (Linux takes at most 128 KiB in one argument). Python prints as it goes (`PYTHONUNBUFFERED=1`, unless you set it otherwise): a command stopped at its time limit still shows what it printed. That result also says what to do when a command needs longer: a larger `timeout_seconds`, or running it in the background with its output in a file. |
 | `read_file` | Reads a text file, whole or some of its lines, each line as its number, a tab and the line. |
 | `edit_file` | Changes part of a text file: replaces `old_string`, which has to appear once in it (or everywhere, with `replace_all`), with `new_string`, and returns the changed lines with two around them. When `old_string` is not in the file as written, it is looked for again loosely: Unicode in one form (Hangul as syllables, whether written so or as jamo), curly quotes as straight ones, a run of spaces and tabs inside a line as one space, and no spaces at the end of a line. The indentation at the start of a line has to be the same. Found once so, that place is changed, and the result says it was found loosely. When `old_string` is not there even loosely, or appears more than once, it says so and changes nothing. Not there: the lines of the nearest place and what differs in it, up to three differences on each side of the line it was found by: lines that are not the same (as the file has them and as `old_string` has them, with tabs and other spaces one cannot see written out), and lines that only one of the two has. When `old_string` has more than 10 lines, it also says to change the part in several calls. More than once: the lines where it appears. A file with CRLF line ends keeps them. A file that is not UTF-8 is refused: the characters of its own encoding would be lost. Edits of one file made at the same time go one after the other. |
 | `list_directory` | Lists a folder (at most 1000 entries); links show as what they point to. |
@@ -172,7 +172,7 @@ import json, sys
 
 ## Asking the chat from the command line
 
-The other way round: an AI agent on the command line (Claude Code, or any MCP client that speaks Streamable HTTP) asks the AI of a chat page that is open in your browser, and gets its answer. It takes this server 0.17.0 or later and Gemini MCP Bridge 0.15.0 or later.
+The other way round: an AI agent on the command line (Claude Code, or any MCP client that speaks Streamable HTTP) asks the AI of a chat page that is open in your browser, and gets its answer. It takes Gemini MCP Bridge 0.15.0 or later; to open a new chat 0.16.0, and to stop a message that is in the chat 0.18.0. With an older one, the agent is told to have you update it.
 
 1. In the tab of the chat, click the extension's icon, then the corner button, and turn on **Let programs on this computer write here**. It is off until you do, in every tab. While it is on, *Programs may write* stands beside the corner button; a click on it ends it.
 2. Add the server to the agent, at `/ask`, with the same token. For Claude Code, run the command the server prints when it starts (`local-mcp-bridge-server token` shows it again):
@@ -184,28 +184,30 @@ The other way round: an AI agent on the command line (Claude Code, or any MCP cl
    This adds it for the project of the folder you are in; `--scope user` adds it for all your projects. With a new token or another port, take the old one out first (`claude mcp remove web-chat`).
 3. Ask the agent: *"Ask Gemini what it thinks of this plan."*
 
-The agent gets one tool, `ask_web_chat`:
+The agent gets four tools (up to 0.19.0 it was one, `ask_web_chat`, which returned only with the answer: an agent connected since before then has to connect again):
 
-| Argument | What it is |
-|---|---|
-| `message` | The message. In the chat, the agent's name stands in front of it: `[Claude Code] ...`. |
-| `chat` | Which chat, when several tabs are open to programs. Without it, the call then lists them. |
-| `new_chat` | `true`: the message is the first of a new chat, opened in that tab. Without it, the conversation there goes on. With 0.19.0 and later, and Gemini MCP Bridge 0.16.0 or later. |
-| `timeout_seconds` | How long to wait for the answer: 600 by default, 5 to 3600. |
+| Tool | What it does | Arguments |
+|---|---|---|
+| `chat_send` | Sends a message and returns at once with its id, not with the answer. In the chat, the agent's name stands in front of the message: `[Claude Code] ...`. | `message`; `new_chat`: `true` makes it the first of a new chat, opened in that tab (without it, the conversation there goes on); `chat`: which one, when several tabs are open to programs (without it, the call then lists them) |
+| `chat_status` | Says where the message is: waiting for you or for the AI, opening a new chat, writing, running a tool on this computer, waiting for you to press **Run**, finished, stopped, or failed, with why. Without `id`: the chats that are open to programs, and the last five messages. | `id`; `wait_seconds` (0 to 300, 0 by default): returns when the message is over or begins to wait for you, after that time at the latest |
+| `chat_read` | Gives the answer to the message of that id, never another one's. While there is none, it says so. | `id` |
+| `chat_stop` | Ends the message. Not in the chat yet, it does not go in. Being answered, the page's stop button is pressed. A tool the AI runs for it on this computer is ended, with the processes under it, and its result does not go into the chat. What you began there yourself is left alone. | `id` |
 
+- A chat takes one message at a time. While one is not over, the next is refused, not put in a queue: the agent waits for it or stops it.
 - The message goes into the conversation in that tab, and you read along. It waits while you write there or the AI answers; your own text is never touched. In an empty conversation it is the first message, and the extension's instructions go with it as they do with yours.
-- The AI of the chat knows what was asked in the conversation before. The agent is told to set `new_chat` for a question that has nothing to do with it, or when you say so (*"ask Gemini in a new chat"*). The extension opens the chat, sees that it is empty, and only then writes; when it cannot, nothing is sent and the agent is told why. With an older extension, a message with `new_chat` is refused, not put into the old conversation.
+- The AI of the chat knows what was asked in the conversation before. The agent is told to set `new_chat` for a question that has nothing to do with it, or when you say so (*"ask Gemini in a new chat"*). The extension opens the chat, sees that it is empty, and only then writes; when it cannot, nothing is sent and the agent is told why.
 - The answer is the AI's last reply, as markdown. When the AI uses tools on the way, they run as always there (*Auto*, *Ask* or *Off* in the extension), and the agent gets the reply after them.
-- The agent is told at once when no tab is open to programs, when the tab is closed or the answer is stopped, and when the time is over.
+- Finished answers can be read again, also after a new chat was opened, the tab was closed or the agent's connection broke off. The last 50 are kept for a day, in memory only.
+- The agent is told when no tab is open to programs, and when the tab is closed or you stop the answer yourself. A message that cannot go in for 10 minutes, since you write or the AI answers, is dropped, so that it does not turn up there hours later.
 - After 20 messages in a row with nothing from you in the chat (an option of the extension), the next one is refused until you press **Let it go on** or write there yourself.
-- The AI of the chat cannot ask itself this way: a message is refused while a tool that AI called runs. It is not told of `ask_web_chat` either.
+- The AI of the chat cannot ask itself this way: a message is refused while a tool that AI called runs. It is not told of these tools either.
 
 **How it works.** Only MCP tool calls, on the same port and with the same token; there is no other connection. A server cannot call a browser, so the extension asks: at `/answer` it calls `wait_for_message`, which the server holds for up to 20 seconds, again and again, and gives the answer with `reply_to_message`. `/mcp` offers none of these tools. It only says, under `capabilities.experimental`, that `/answer` is there.
 
 **Limits.**
 
-- What waits is kept in memory: when the server stops, a call under way fails.
-- The agent has time limits of its own. Claude Code ends a call to an HTTP server that shows no sign of life for five minutes; this server sends one every 15 seconds, and an answer that took five and a half minutes arrived. [Its documentation](https://code.claude.com/docs/en/mcp) has the limits.
+- The answers are in memory: when the server stops, those it had are gone. A message that is in the chat then goes on there, and its answer can be read by the same id once the server runs again.
+- An answer may take as long as it takes: no call is held for it. The agent has time limits for each call of its own; a `chat_status` that waits is held for five minutes at most, and shows a sign of life every 15 seconds. [Its documentation](https://code.claude.com/docs/en/mcp) has the limits.
 - A tab out of sight answers too. Chrome runs the timers of a page hidden for over five minutes only once a minute; the extension wakes the page itself while a message is worked on (measured: seconds, not minutes).
 - A tab the browser froze does not answer: to the agent there is no open tab until you look at that tab again. While a tab is open to programs, the extension keeps Chrome from taking it out of memory by itself (Memory Saver). When that happens all the same (you do it yourself in `chrome://discards`), the extension is off in the tab that comes back: turn both on again.
 
@@ -284,7 +286,7 @@ The lines say which clicks, keys and frames took long on the page and how much o
 - The extension runs a call as soon as Gemini writes it, unless you set that tool to *Ask* there (Gemini MCP Bridge 0.12.0 and later; before, every call waited for your **Run**). What Gemini writes can come from a web page or a document it read ("prompt injection"): set `run_command` and `edit_file` (and `write_file`, where it is there) to *Ask* in the extension unless you watch closely. `--no-shell` and `--no-files` turn the tools off on this side.
 - Your instruction files, and the names and descriptions of your skills, go to the maker of the AI. The server sends the instruction file of the AI's own folder and of the working folder, and the frontmatter of each `SKILL.md`, to the client, which puts them into the chat (see [above](#the-ais-own-folder-instructions-and-skills)). Keep in them only what you would paste into the chat yourself, or start the server with `--no-instruction-files`. The same goes for the hooks of `--hooks`: they go to the AI whole, whatever `--no-instruction-files` says.
 
-- An agent that asks the chat (`/ask`) gets no tool of this server but `ask_web_chat`. The AI it asks does have the tools, and runs them by your settings in the extension. So an agent you allow little could have that AI do what it may not do itself. The tool's description forbids it, which is a rule and not a lock: open a tab to programs only while you want it, and set `run_command` and `edit_file` to *Ask* if that matters to you. What the agent writes goes to the maker of the chat's AI.
+- An agent that asks the chat (`/ask`) gets no tools of this server but the four that ask it. The AI it asks does have the tools, and runs them by your settings in the extension. So an agent you allow little could have that AI do what it may not do itself. The tool's description forbids it, which is a rule and not a lock: open a tab to programs only while you want it, and set `run_command` and `edit_file` to *Ask* if that matters to you. What the agent writes goes to the maker of the chat's AI.
 
 ## Its first name
 

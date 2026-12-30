@@ -557,14 +557,50 @@ async function pruneOutputs(log: Logger): Promise<void> {
 /** Commands that run now: the server stops them when it stops (they run in their own process group). */
 const running = new Set<ChildProcess>();
 
-function killTree(child: ChildProcess): void {
-  if (!child.pid) return;
+/**
+ * The processes that came from `pid`, as ps lists them now. A program may start another one in a group of its own (a
+ * browser, a server), which a signal to the command's group does not reach; once its parent is gone, nothing tells
+ * where it came from. Empty where there is no such ps.
+ */
+function descendants(pid: number): number[] {
+  const children = new Map<number, number[]>();
   try {
-    if (WIN) spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true }).on("error", () => undefined);
-    else process.kill(-child.pid, "SIGKILL");
+    const list = execFileSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"], maxBuffer: 16 * 1024 * 1024 });
+    for (const line of list.split("\n")) {
+      const [id, parent] = line.trim().split(/\s+/).map(Number);
+      if (id && parent) children.set(parent, [...(children.get(parent) ?? []), id]);
+    }
+  } catch {
+    return [];
+  }
+  const out: number[] = [];
+  const next = [pid];
+  for (let p = next.pop(); p !== undefined; p = next.pop())
+    for (const c of children.get(p) ?? []) {
+      out.push(c);
+      next.push(c);
+    }
+  return out;
+}
+
+function kill(pid: number): void {
+  try {
+    process.kill(pid, "SIGKILL");
   } catch {
     // already gone
   }
+}
+
+function killTree(child: ChildProcess): void {
+  if (!child.pid) return;
+  if (WIN) {
+    spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true }).on("error", () => undefined);
+    return;
+  }
+  // looked up before the first of them ends
+  const others = descendants(child.pid);
+  kill(-child.pid);
+  for (const pid of others) kill(pid);
 }
 
 export function stopAllCommands(): void {

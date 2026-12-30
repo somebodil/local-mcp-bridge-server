@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { stopAllCommands } from "./builtin.ts";
-import { ASK_PATH, ASK_TOOL, NEW_CHAT_VERSION } from "./chats.ts";
+import { ASK_PATH, NEW_CHAT_VERSION, READ_TOOL, SEND_TOOL, STATUS_TOOL, STOP_TOOL, STOP_VERSION } from "./chats.ts";
 import { defaultConfigPath, loadConfig, validPort } from "./config.ts";
 import { listen } from "./http.ts";
 import { hooksLine, hooksPath } from "./hooks.ts";
@@ -110,8 +110,8 @@ function roles(port: number, token: string | undefined, { again, tools }: { agai
     "   For another MCP client, add a server of type HTTP:",
     `   URL:    ${at}${ASK_PATH}`,
     `   Header: ${bearer}`,
-    `   Tools:  ${ASK_TOOL}`,
-    `   Needs:  the extension 0.15.0 or later (for a question in a new chat ${NEW_CHAT_VERSION}),`,
+    `   Tools:  ${[SEND_TOOL, STATUS_TOOL, READ_TOOL, STOP_TOOL].join(", ")}`,
+    `   Needs:  the extension 0.15.0 or later (to open a new chat ${NEW_CHAT_VERSION}, to stop ${STOP_VERSION}),`,
     '           and in the chat\'s tab, under its corner button, "Let programs on',
     '           this computer write here" on',
     "",

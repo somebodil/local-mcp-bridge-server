@@ -20,7 +20,7 @@ import type { Duplex } from "node:stream";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { CallToolRequestSchema, CancelledNotificationSchema, ListToolsRequestSchema, SUPPORTED_PROTOCOL_VERSIONS, type CallToolResult, type Tool } from "@modelcontextprotocol/sdk/types.js";
-import { ANSWER_CAPABILITY, ANSWER_PATH, ASK_INSTRUCTIONS, ASK_PATH, ASK_TOOL, Chats, programName, programOf, sessionFor } from "./chats.ts";
+import { ANSWER_CAPABILITY, ANSWER_PATH, ASK_INSTRUCTIONS, ASK_PATH, Chats, programName, programOf, sessionFor, STATUS_TOOL } from "./chats.ts";
 import type { Hub } from "./hub.ts";
 import { message, oneLine, printable, short, silent, stackOf, tagged, type Logger } from "./log.ts";
 import { NAME, VERSION } from "./name.ts";
@@ -67,7 +67,7 @@ interface Endpoint {
   running?: Map<string, AbortController>;
   /** MCP's place for what the specification does not have. */
   experimental?: Record<string, object>;
-  /** The tool whose answer may take minutes: its reply begins at once (as an event stream), and progress goes along. */
+  /** The tool that waits, for minutes if asked to: its reply begins at once (as an event stream), and progress goes along. */
   streams?: string;
   /** Called again and again, for hours: its requests are not logged, only what goes wrong with them. */
   quiet?: boolean;
@@ -92,7 +92,7 @@ function endpoints(hub: Hub, chats: Chats): Map<string, Endpoint> {
         instructions: () => Promise.resolve(ASK_INSTRUCTIONS),
         session: (client) => sessionFor(programName(client)),
         running: new Map(),
-        streams: ASK_TOOL,
+        streams: STATUS_TOOL,
       },
     ],
     [

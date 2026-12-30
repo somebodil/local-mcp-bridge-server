@@ -12,7 +12,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { RUNS_BASH } from "./builtin.ts";
+import { callBuiltin, RUNS_BASH } from "./builtin.ts";
 import { loadConfig, type Config } from "./config.ts";
 import { listen } from "./http.ts";
 import { Hub } from "./hub.ts";
@@ -641,6 +641,25 @@ describe("hard cases", () => {
     assert.equal((r.text.match(/한/g) ?? []).length, 60000);
   });
 
+  it("stops with a command the processes that made a group of their own", { skip: WIN && "taskkill /T goes by the parent" }, async () => {
+    const ctrl = new AbortController();
+    const file = join(tmpdir(), `lmbs-own-group-${process.pid}`);
+    // perl is on macOS and on every common Linux; the grandchild leaves the group of the command
+    const run = callBuiltin("run_command", { command: `perl -MPOSIX -e 'if (!fork) { POSIX::setsid(); open(F, ">", "${file}"); print F $$; close F; sleep 60 } sleep 60'` }, tmpdir(), ctrl.signal);
+    let pid = 0;
+    for (let i = 0; i < 100 && !pid; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+      pid = existsSync(file) ? Number(readFileSync(file, "utf8")) : 0;
+    }
+    assert.ok(pid > 0);
+    process.kill(pid, 0);
+    ctrl.abort();
+    assert.match(textOf(await run), /cancelled/);
+    rmSync(file, { force: true });
+    await new Promise((r) => setTimeout(r, 200));
+    assert.throws(() => process.kill(pid, 0), /ESRCH/);
+  });
+
   it("stops a command when the call is cancelled", async () => {
     const h = new Hub(config({ mcpServers: {} }));
     const ctrl = new AbortController();
@@ -1039,7 +1058,7 @@ describe("command line", () => {
     assert.ok(chat.includes(`\n   URL:    http://127.0.0.1:${port}/mcp\n`), out);
     assert.ok(!chat.includes("/ask"), out);
     assert.ok(terminal.includes(`\n   claude mcp add --transport http web-chat http://127.0.0.1:${port}/ask --header "Authorization: Bearer ${token}"\n`), out);
-    assert.ok(terminal.includes(`\n   URL:    http://127.0.0.1:${port}/ask\n   Header: Authorization: Bearer ${token}\n   Tools:  ask_web_chat\n`), out);
+    assert.ok(terminal.includes(`\n   URL:    http://127.0.0.1:${port}/ask\n   Header: Authorization: Bearer ${token}\n   Tools:  chat_send, chat_status, chat_read, chat_stop\n`), out);
     assert.ok(!terminal.includes("/mcp"), out);
     // the extension uses it by itself: nobody enters it
     assert.ok(!out.includes("/answer"), out);
