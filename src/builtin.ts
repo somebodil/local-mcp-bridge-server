@@ -9,7 +9,7 @@ import { arch, homedir, platform, release, tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import { message, oneLine, printable, silent, type Logger } from "./log.ts";
-import { linesOf, loosePlaces, nearest, places } from "./match.ts";
+import { linesOf, loosePlaces, nearest, places, unescaped } from "./match.ts";
 import { NAME } from "./name.ts";
 
 /** Characters of each of stdout and stderr in the result: this many of its start and as many of its end. */
@@ -358,6 +358,7 @@ async function inTurn(path: string, edit: () => Promise<CallToolResult>): Promis
  * file with CRLF line ends takes old_string and new_string with LF ends too (Gemini writes LF). When old_string is
  * not in the file as written, it is looked for loosely (loose): the AI often writes a run of spaces as one, a curly
  * quote straight, or Hangul in another Unicode form, and a call that fails on that costs a round. The result says so.
+ * Last, it is looked for without markdown's backslashes (unescaped), and taken when that is in one place only.
  */
 async function editText(path: string, old: string, replacement: string, all: boolean): Promise<CallToolResult> {
   if (!old) return text('"old_string" is empty. To write a new file, use run_command with a here-document (or write_file, where there is one).', true);
@@ -371,6 +372,22 @@ async function editText(path: string, old: string, replacement: string, all: boo
   if (!at.length) {
     at = loosePlaces(content, old);
     loosely = at.length > 0;
+  }
+  let escaped = false;
+  if (!at.length) {
+    const bare = unescaped(old);
+    if (bare !== old) at = places(content, bare);
+    if (bare !== old && !at.length) at = loosePlaces(content, bare);
+    escaped = at.length > 0;
+    const why = `"old_string" is not in ${path} as written, only without the backslashes before signs such as _ * ~ \` [ ] (markdown's, which are not in the file)`;
+    if (at.length > 1)
+      return text(`${why}, and so it appears ${at.length} times. Nothing was changed. Send the call again with old_string as the file has it, without those backslashes.`, true);
+    // written as they are they would spoil the file, and taken out they might be meant: whoever wrote them knows
+    if (escaped && unescaped(replacement) !== replacement)
+      return text(
+        `${why}, and "new_string" has such backslashes too. Nothing was changed. Send the call again with old_string without them, and with new_string exactly as it should be in the file: keep there only the backslashes that belong in the file.`,
+        true,
+      );
   }
   if (!at.length) return text(notThere(path, content, old), true);
   // the line ends of the file, where old_string had to take them or it has only those
@@ -400,7 +417,9 @@ async function editText(path: string, old: string, replacement: string, all: boo
   const count = all ? `${use.length} place${use.length > 1 ? "s" : ""}` : "1 place";
   const how = loosely
     ? " old_string was not in the file as written: it was found with spaces, curly quotes and the Unicode form taken loosely, and new_string was written as given."
-    : "";
+    : escaped
+      ? " old_string was not in the file as written: it was found without its backslashes before signs such as _ * ~ ` [ ], which the file does not have. Leave them out from now on."
+      : "";
   return text(`Changed ${count} in ${path}.${how} Lines ${from}-${to} of ${lines.length} now${all && use.length > 1 ? " (around the first place)" : ""}:\n${numberLines(lines, from, to)}`);
 }
 

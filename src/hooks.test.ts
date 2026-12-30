@@ -64,7 +64,7 @@ describe("what the AI is told about the hooks", () => {
     assert.equal(lines[1], "The hooks, the files of ~/hooks as they are now:");
     assert.deepEqual(
       lines.filter((l) => l.startsWith("~/hooks/")),
-      ["~/hooks/a-guard.py:", "~/hooks/b-shell.sh:", "~/hooks/d-binary: not shown here (not a text file).", `~/hooks/e-big.js has ${HOOKS_CHARS.toLocaleString("en-US")} characters, too many to show here: read it before your first tool call, and keep it as the others.`],
+      ["~/hooks/a-guard.py:", "~/hooks/b-shell.sh:", "~/hooks/d-binary: not shown here (not a text file).", `~/hooks/e-big.js has ${HOOKS_CHARS.toLocaleString("en-US")} characters, too many to show here: read it to its end before any other tool call (with read_file; where a result is cut in the middle, the missing lines too, with offset and limit), and keep it as the others.`],
     );
     assert.ok(note.includes("~/hooks/b-shell.sh:\n```bash\ncase $1 in *reboot*) exit 2;; esac\n```"), note);
     for (const left of ["not a hook", "helper", "xxxx", "c-empty"]) assert.ok(!note.includes(left), left);

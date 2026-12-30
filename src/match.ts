@@ -83,6 +83,17 @@ export function loosePlaces(content: string, old: string): [number, number][] {
   return places(c.text, want).map(([a, b]) => [c.map[a], c.ends[b - 1]]);
 }
 
+/**
+ * A text without the backslashes that markdown puts before its signs: a chat page whose input box keeps a document
+ * sends it so to the AI (`a\_b` for `a_b`), and the AI copies what it got. The same text when it has none.
+ */
+export function unescaped(s: string): string {
+  return s
+    .replace(/^([ \t]*)\\([-+>#])/gm, "$1$2")
+    .replace(/^([ \t]*\d+)\\([.)])/gm, "$1$2")
+    .replace(/\\([\\`*_~[\]])/g, "$1");
+}
+
 /** Characters a reader cannot see, written out: what makes two lines that look the same differ. */
 const UNSEEN = /[\t\r\u0000-\u0008\u000b-\u001f\u007f-\u00a0\u1680\u2000-\u200f\u2028-\u202f\u205f-\u2064\u3000\ufeff]/g;
 const shown = (s: string) => `"${s.replace(UNSEEN, (c) => (c === "\t" ? "\\t" : c === "\r" ? "\\r" : `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`))}"`;

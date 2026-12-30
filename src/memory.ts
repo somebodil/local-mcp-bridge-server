@@ -204,7 +204,7 @@ export async function instructionNote(work: string, own: Own, files = true, home
   const show = (name: string, text: string | undefined, intro: string) => {
     if (text === undefined) return;
     if (text.length > FILE_CHARS) {
-      lines.push(`${name} has ${text.length.toLocaleString("en-US")} characters (with what it imports), too many to show here: read it before you start.`);
+      lines.push(`${name} has ${text.length.toLocaleString("en-US")} characters (with what it imports), too many to show here: read it to its end before you start (where a result is cut in the middle, the missing lines too, with offset and limit).`);
       return;
     }
     lines.push(`${intro} Follow them:`, `${name}:`, ...fenced(text, "markdown"));

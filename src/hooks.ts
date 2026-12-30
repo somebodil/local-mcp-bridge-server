@@ -103,7 +103,7 @@ export async function hooksNote(path: string, home = homedir()): Promise<string>
     }
     if (!got.text.trim()) continue;
     if (size + got.text.length > HOOKS_CHARS) {
-      lines.push(`${fileName} has ${got.text.length.toLocaleString("en-US")} characters, too many to show here: read it before your first tool call, and keep it as the others.`);
+      lines.push(`${fileName} has ${got.text.length.toLocaleString("en-US")} characters, too many to show here: read it to its end before any other tool call (with read_file; where a result is cut in the middle, the missing lines too, with offset and limit), and keep it as the others.`);
       continue;
     }
     size += got.text.length;

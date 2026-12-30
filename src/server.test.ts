@@ -538,6 +538,48 @@ describe("tools", () => {
     assert.match((await call("edit_file", { path: f, old_string: "a = 1 ", new_string: "a = 2" })).text, /appears 2 times in .* \(taken loosely: spaces, curly quotes and the Unicode form\), at lines 1, 3\./);
   });
 
+  it("finds old_string without the backslashes of markdown, where the file has none", async () => {
+    const f = join(dir, "보고서_인증.md");
+    const body = "# 보고서_인증_최종\n\n- [ ] `run_it` *now* ~/a\n1. C:\\logs\nlast\n";
+    const escaped = "\\# 보고서\\_인증\\_최종\n\n\\- \\[ \\] \\`run_it\\` \\*now\\* \\~/a\n1\\. C:\\\\logs";
+    writeFileSync(f, body);
+    const r = await call("edit_file", { path: f, old_string: escaped, new_string: "one\ntwo" });
+    assert.equal(r.isError, false, r.text);
+    assert.match(r.text, /^Changed 1 place in .*\. old_string was not in the file as written: it was found without its backslashes before signs such as/);
+    assert.equal(readFileSync(f, "utf8"), "one\ntwo\nlast\n");
+
+    // new_string has them too: neither written nor taken out, and the call written right goes through
+    writeFileSync(f, body);
+    const both = await call("edit_file", { path: f, old_string: "보고서\\_인증\\_최종", new_string: "보고서\\_인증\\_v2" });
+    assert.equal(both.isError, true);
+    assert.match(both.text, /"new_string" has such backslashes too\. Nothing was changed\./);
+    assert.equal(readFileSync(f, "utf8"), body);
+    assert.equal((await call("edit_file", { path: f, old_string: "보고서_인증_최종", new_string: "보고서\\_인증" })).isError, false);
+    assert.match(readFileSync(f, "utf8"), /^# 보고서\\_인증\n/);
+
+    // in several places: not taken, also not with replace_all
+    writeFileSync(f, "a_b\na_b\n");
+    for (const all of [false, true]) {
+      const twice = await call("edit_file", { path: f, old_string: "a\\_b", new_string: "c", replace_all: all });
+      assert.equal(twice.isError, true);
+      assert.match(twice.text, /and so it appears 2 times\. Nothing was changed\./);
+    }
+    assert.equal(readFileSync(f, "utf8"), "a_b\na_b\n");
+
+    // a file that has the backslashes is taken as written, and code's own are none of markdown's
+    writeFileSync(f, "a\\_b a_b\n");
+    await call("edit_file", { path: f, old_string: "a\\_b", new_string: "c" });
+    assert.equal(readFileSync(f, "utf8"), "c a_b\n");
+    writeFileSync(f, "x = 'n'\n");
+    assert.match((await call("edit_file", { path: f, old_string: "x = '\\n'", new_string: "y" })).text, /is not in /);
+
+    // loosely and with CRLF as well
+    writeFileSync(f, "a_b  =  1\r\nc_d\r\n");
+    const crlf = await call("edit_file", { path: f, old_string: "a\\_b = 1\nc\\_d", new_string: "x\ny" });
+    assert.equal(crlf.isError, false, crlf.text);
+    assert.equal(readFileSync(f, "utf8"), "x\r\ny\r\n");
+  });
+
   it("says which lines old_string has too many or too few, and every place that differs", async () => {
     const f = join(dir, "parts.md");
     const section = ["#### Title", "", "- first item", "  - a detail of the first item, the longest line of them all", "- second item", "", "###### Next", "", "- third item"];

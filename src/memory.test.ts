@@ -175,7 +175,7 @@ describe("what the AI is told about its own folder", () => {
     write("home2/.gemini/GEMINI.md", `@./big.md\n`);
     write("home2/.gemini/big.md", "x".repeat(FILE_CHARS));
     const note = await instructionNote(join(dir, "nowhere"), gem(home), true, home);
-    assert.match(note, /\n~\/\.gemini\/GEMINI\.md has 20,0\d\d characters \(with what it imports\), too many to show here: read it before you start\.$/);
+    assert.match(note, /\n~\/\.gemini\/GEMINI\.md has 20,0\d\d characters \(with what it imports\), too many to show here: read it to its end before you start \(where a result is cut in the middle, the missing lines too, with offset and limit\)\.$/);
     assert.ok(!note.includes("xxxx"), note.slice(0, 600));
     // started in Gemini's own folder: its file is not the project's too
     write("home2/.gemini/GEMINI.md", "Mine.");
