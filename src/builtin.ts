@@ -639,8 +639,11 @@ function killTree(child: ChildProcess): void {
   for (const pid of others) kill(pid);
 }
 
+let serverStops = false;
+
 /** Stops every command that runs, as the server ends. */
 export function stopAllCommands(): void {
+  serverStops = true;
   if (WIN) {
     // waited for: with this process, Windows ends what it started itself, a taskkill still at work too
     const pids = [...running].flatMap((c) => (c.pid ? ["/pid", String(c.pid)] : []));
@@ -676,6 +679,7 @@ async function runCommand(command: string, dir: string, timeoutSec: number, sign
   // the working folder too may be gone (deleted while the server runs)
   if (!(await stat(dir).catch(() => null))?.isDirectory()) return text(`The folder ${dir} does not exist.`, true);
   if (signal?.aborted) return text("Cancelled before it started.", true);
+  if (serverStops) return text("Not run: this MCP server is being stopped now.", true);
   const limitMs = Math.min(MAX_TIMEOUT_SEC, Math.max(1, timeoutSec)) * 1000;
   log.info(`running with ${SHELL} in ${printable(dir)}, time limit ${limitMs / 1000} s: ${oneLine(command, 200)}`);
   const bytes = Buffer.byteLength(command);
@@ -739,9 +743,10 @@ async function runCommand(command: string, dir: string, timeoutSec: number, sign
     // called by the close, by the exit 200 ms later and by a stop 1 s later: the first one answers
     const report = (code: number | null, sig: NodeJS.Signals | null) => {
       if (finished) return;
+      const byServer = serverStops && code !== 0;
       const head =
-        stopped === "time" ? `Stopped after ${limitMs / 1000} s (time limit).${longer(limitMs)}` : stopped === "cancel" ? "Stopped: the call was cancelled." : `exit code: ${code ?? sig}`;
-      finish((file) => text(commandText(head, out, err, file), stopped !== ""));
+        stopped === "time" ? `Stopped after ${limitMs / 1000} s (time limit).${longer(limitMs)}` : stopped === "cancel" ? "Stopped: the call was cancelled." : byServer ? "Stopped before its end: this MCP server was stopped while the command ran." : `exit code: ${code ?? sig}`;
+      finish((file) => text(commandText(head, out, err, file), stopped !== "" || byServer));
     };
     const stop = (why: "time" | "cancel") => {
       stopped = why;

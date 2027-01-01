@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { stopAllCommands } from "./builtin.ts";
-import { ASK_PATH, NEW_CHAT_VERSION, READ_TOOL, SEND_TOOL, STATUS_TOOL, STOP_TOOL, STOP_VERSION } from "./chats.ts";
+import { ASK_PATH, Chats, NEW_CHAT_VERSION, READ_TOOL, SEND_TOOL, STATUS_TOOL, STOP_TOOL, STOP_VERSION } from "./chats.ts";
 import { defaultConfigPath, loadConfig, validPort } from "./config.ts";
 import { listen } from "./http.ts";
 import { hooksLine, hooksPath } from "./hooks.ts";
@@ -16,6 +16,8 @@ import { perfLogPath, showPerf } from "./perf.ts";
 import { skillFolders, skillsThere } from "./skills.ts";
 import { workspaceFiles } from "./workspace.ts";
 
+/** What is answered while the server stops has this long to go out. */
+const LAST_ANSWERS_MS = 300;
 const FOR_GEMINI = `${NAME} --home .gemini --instructions GEMINI.md`;
 
 const HELP = `${NAME} ${VERSION}: your computer's tools for chats on the web, through the Gemini MCP Bridge extension
@@ -173,9 +175,10 @@ async function main(): Promise<void> {
     stopAllCommands();
   });
   const hub = new Hub({ ...config, tools }, log, work, { own, instructionFiles: !values["no-instruction-files"], fileList: !values["no-file-list"], hooks });
+  const chats = new Chats(log);
   // the port first: a second instance learns at once that it is taken
   const perfLog = perfLogPath(path);
-  const http = await listen(hub, { port: listenPort, token: config.token, log, perfLog }).catch(async (e: NodeJS.ErrnoException) => {
+  const http = await listen(hub, { port: listenPort, token: config.token, log, perfLog, chats }).catch(async (e: NodeJS.ErrnoException) => {
     await hub.close();
     if (e.code === "EADDRINUSE") throw new Error(`Port ${listenPort} is in use: is ${NAME} already running in another window? Another port: --port <n>`, { cause: e });
     throw e;
@@ -187,7 +190,10 @@ async function main(): Promise<void> {
     stopping = true;
     log.info("stopping");
     stopAllCommands();
+    chats.close();
     http.close();
+    await new Promise((r) => setTimeout(r, LAST_ANSWERS_MS));
+    stopAllCommands();
     await hub.close();
     process.exit(0);
   };

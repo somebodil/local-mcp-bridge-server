@@ -39,6 +39,8 @@ interface ListenOptions {
   log?: Logger;
   /** Where /perf appends the lines it gets; without it, /perf is not there. */
   perfLog?: string;
+  /** The messages between programs and chats, for who has to end their calls (cli.ts). */
+  chats?: Chats;
 }
 
 /** What a call at an endpoint has besides the tool and its arguments. */
@@ -88,7 +90,7 @@ function endpoints(hub: Hub, chats: Chats): Map<string, Endpoint> {
       ASK_PATH,
       {
         tools: () => chats.askTools,
-        call: (name, args, ctx) => chats.callAsk(name, args, { from: programOf(ctx.session), signal: ctx.signal, progress: ctx.progress, log: ctx.log }),
+        call: (name, args, ctx) => chats.callAsk(name, args, { from: programOf(ctx.session), by: typeof ctx.session === "string" ? ctx.session : undefined, signal: ctx.signal, progress: ctx.progress, log: ctx.log }),
         instructions: () => Promise.resolve(ASK_INSTRUCTIONS),
         session: (client) => sessionFor(programName(client)),
         running: new Map(),
@@ -354,7 +356,7 @@ async function perfRequest(req: IncomingMessage, res: ServerResponse, file: stri
 
 export function listen(hub: Hub, opts: ListenOptions): Promise<HttpServer> {
   const root = opts.log ?? silent;
-  const mcp = endpoints(hub, new Chats(root));
+  const mcp = endpoints(hub, opts.chats ?? new Chats(root));
   const perfTold = { told: false };
   let count = 0;
   const http = createServer((req, res) => {

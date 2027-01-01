@@ -1289,6 +1289,31 @@ describe("command line", () => {
     assert.ok(!out.includes(after.token) && !out.includes(before.token), "the token is in what goes to a file or a pipe");
   });
 
+  it("answers an agent that waits for a chat when it is stopped, and does not leave its call to run out", { skip: WIN && "no signals on Windows" }, async () => {
+    const p = spawn(process.execPath, [CLI, "--home", dir, "--instructions", "GEMINI.md", "--config", path, "--port", "47126"], { cwd: dir });
+    const ended = new Promise<number | null>((r) => p.on("close", r));
+    await new Promise<void>((r) => p.stdout.on("data", (c: Buffer) => c.toString().includes("Hooks:") && r()));
+    const { token } = JSON.parse(readFileSync(path, "utf8")) as { token: string };
+    const page = await connect(token, "http://127.0.0.1:47126/answer");
+    const waits = page.callTool({ name: "wait_for_message", arguments: { chat: "a", state: "ready" } }) as Promise<CallToolResult>;
+    const agent = await connect(token, "http://127.0.0.1:47126/ask");
+    const text = async (r: unknown) => ((await r) as CallToolResult).content.map((x) => (x.type === "text" ? x.text : "")).join("\n");
+    let sent = "";
+    for (let i = 0; !sent.startsWith("Message") && i < 100; i++) sent = await text(agent.callTool({ name: "chat_send", arguments: { message: "hi" } }));
+    const id = sent.split(" ")[1];
+    await waits;
+    void page.callTool({ name: "wait_for_message", arguments: { chat: "a", state: "answering", working_on: id } }).catch(() => undefined);
+    const status = text(agent.callTool({ name: "chat_status", arguments: { id, wait_seconds: 300 } }, undefined, { timeout: 5000 }));
+    await new Promise((r) => setTimeout(r, 200));
+    const began = Date.now();
+    p.kill("SIGTERM");
+    assert.match(await status, /^state: writing\n[^]*being stopped now[^]*same id/);
+    assert.equal(await ended, 0);
+    assert.ok(Date.now() - began < 2500, `it took ${Date.now() - began} ms`);
+    await agent.close();
+    await page.close();
+  });
+
   it("stops the commands that run when it is stopped, also by its window being closed", { skip: WIN && "no signals on Windows" }, async () => {
     for (const signal of ["SIGHUP", "SIGTERM", "SIGINT"] as const) {
       const p = spawn(process.execPath, [CLI, "--home", dir, "--instructions", "GEMINI.md", "--config", path, "--port", "47125"], { cwd: dir });
@@ -1297,13 +1322,13 @@ describe("command line", () => {
       const { token } = JSON.parse(readFileSync(path, "utf8")) as { token: string };
       const pidFile = join(dir, `pid-${signal}`);
       const c = await connect(token, "http://127.0.0.1:47125/mcp");
-      const answer = c.callTool({ name: "run_command", arguments: { command: `echo $$ > ${pidFile}.new; mv ${pidFile}.new ${pidFile}; sleep 600; true` } }).catch(() => undefined);
+      const answer = c.callTool({ name: "run_command", arguments: { command: `echo $$ > ${pidFile}.new; mv ${pidFile}.new ${pidFile}; sleep 600; true` } }) as Promise<CallToolResult>;
       while (!existsSync(pidFile)) await new Promise((r) => setTimeout(r, 20));
       const pid = Number(readFileSync(pidFile, "utf8"));
       process.kill(pid, 0);
       p.kill(signal);
       assert.equal(await ended, 0, signal);
-      await answer;
+      assert.match(textOf(await answer), /^Stopped before its end: this MCP server was stopped/);
       await c.close();
       assert.throws(() => process.kill(pid, 0), signal);
     }

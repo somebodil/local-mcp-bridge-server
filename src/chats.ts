@@ -60,6 +60,8 @@ const PROGRESS_MS = 15_000;
 const BACK_MS = 10_000;
 /** A page whose request broke off was closed or turned off, or the extension's worker started anew and it is back at once. */
 const BROKEN_MS = 2_000;
+/** A page still at a message from before this server started tells of it within this time. */
+const RETURN_MS = 30_000;
 /** What is over is kept for a day, at most so many messages and so many characters of answers (the last one always). */
 const KEEP_MS = 24 * 60 * 60_000;
 const KEEP_COUNT = 50;
@@ -72,6 +74,7 @@ export const STOP_VERSION = "0.18.0";
 interface ChatTimes {
   notIn: number;
   stop: number;
+  back: number;
 }
 
 /** A message as the page gets it. */
@@ -112,6 +115,12 @@ interface Job {
   id: string;
   /** Empty where this server did not get the message itself (adopt). */
   from: string;
+  /** The session of the program that sent it: two of the same name are told apart by it. */
+  by?: string;
+  /** It was to be the first of a new chat. */
+  newChat?: boolean;
+  /** The program was told once that another one opened a new chat in the tab since. */
+  warned?: boolean;
   /** Its first words, to tell it by. */
   title: string;
   /** What goes to the page; let go once the message is over. */
@@ -258,6 +267,8 @@ export const ASK_INSTRUCTIONS = `These tools ask the AI of a chat page open in t
 interface AskContext {
   /** The name of the program, as its client gave it. */
   from: string;
+  /** Its session. */
+  by?: string;
   signal?: AbortSignal;
   /** Tells the program that its call is still being worked on, and at what. */
   progress?: (seconds: number, what: string) => void;
@@ -310,13 +321,15 @@ function stage(j: Job): [string, string] {
     default:
       return j.waitsFor === "ai"
         ? ["waiting for the AI", "The message is not in the chat yet: its AI is answering something else there."]
-        : ["waiting for the user", "The message is not in the chat yet: the user is writing there (or did something in the tab a moment ago). It goes in when they are done."];
+        : j.waitsFor === "user"
+          ? ["waiting for the user", "The message is not in the chat yet: the user is writing there (or did something in the tab a moment ago). It goes in when they are done."]
+          : ["on its way", "The message is not in the chat yet: it goes in as soon as the chat is free."];
   }
 }
 
 function stoppedText(j: Job): string {
   if (!j.inChat) return `It was stopped before it went into the chat: nothing was sent.${j.note ? ` ${j.note}` : ""}`;
-  return `It was stopped.${j.note ? ` ${j.note}` : ""} The message is in the chat${j.text ? `, and so is what its AI had written by then (${READ_TOOL} gives it)` : "; its AI had written nothing that could be read"}.`;
+  return `It was stopped.${j.note ? ` ${j.note}` : ""} The message is in the chat${j.text ? `, and so is what its AI had written by then (${READ_TOOL} gives it)` : "; its AI had written nothing that could be read"}. That AI may still answer it along with your next message there.`;
 }
 
 export class Chats {
@@ -325,10 +338,23 @@ export class Chats {
   private readonly jobs = new Map<string, Job>();
   private readonly log: Logger;
   private readonly times: ChatTimes;
+  /** Ends each call of a program that waits now. */
+  private readonly waits = new Set<() => void>();
+  private closed = false;
+  private readonly began = Date.now();
 
   constructor(log: Logger = silent, times: Partial<ChatTimes> = {}) {
     this.log = log;
-    this.times = { notIn: NOT_IN_MS, stop: STOP_MS, ...times };
+    this.times = { notIn: NOT_IN_MS, stop: STOP_MS, back: RETURN_MS, ...times };
+  }
+
+  /**
+   * The server stops: the calls that wait are answered now. A client whose call only breaks off may wait on for minutes,
+   * and its agent with it.
+   */
+  close(): void {
+    this.closed = true;
+    for (const end of [...this.waits]) end();
   }
 
   readonly askTools: Tool[] = ASK_TOOLS;
@@ -378,14 +404,21 @@ export class Chats {
     const wanted = str(id, "id").trim();
     const j = this.jobs.get(wanted);
     if (j) return j;
+    const up = Date.now() - this.began;
+    if (up < this.times.back) throw new Error(`This MCP server was started ${Math.round(up / 1000)} s ago, and knows nothing of the message "${wanted}" yet. If its chat is still at it, the chat says so within some seconds: ask again in ${Math.ceil((this.times.back - up) / 1000)} s.`);
     throw new Error(
       `There is no message "${wanted}" here. The last ${KEEP_COUNT} are kept, for a day, and only while this server runs: when it was started again since, or the message is older, its answer can only be read in the chat's tab. ${STATUS_TOOL} without an id lists the messages there are.`,
     );
   }
 
   /** The chats as a program is told of them, a line each. */
-  private list(): string {
-    return [...this.chats.values()].map((c) => `- chat "${c.id}": ${this.name(c)}`).join("\n");
+  private list(chats = [...this.chats.values()]): string {
+    return chats.map((c) => `- chat "${c.id}": ${this.name(c)}${this.free(c) ? "" : ", busy now"}`).join("\n");
+  }
+
+  /** A message would go in at once. */
+  private free(c: Chat): boolean {
+    return c.state === "ready" && !this.live(c.id);
   }
 
   private name(c: Chat): string {
@@ -410,7 +443,7 @@ export class Chats {
       parts.push(`Chat "${c.id}", ${this.name(c)}: ${at}`);
     }
     const last = [...this.jobs.values()].slice(-5).reverse();
-    if (last.length) parts.push(`The last messages, the newest first:\n${last.map((j) => `- ${j.id} (${j.from || "sent before this server started"}): ${stage(j)[0]}${j.title ? `. "${j.title}"` : ""}`).join("\n")}`);
+    if (last.length) parts.push(`The last messages, the newest first:\n${last.map((j) => `- ${j.id} (${j.from || "sent before this server started"}): ${stage(j)[0]}${this.chats.size > 1 ? `, chat "${j.chat}"` : ""}${j.title ? `. "${j.title}"` : ""}`).join("\n")}`);
     return parts.join("\n");
   }
 
@@ -422,9 +455,10 @@ export class Chats {
     // a program that the chat's AI started would ask the chat that waits for it to end
     const own = "If a tool of that AI started you, answer without asking: you would be asking the one that waits for you.";
     const before = this.live(chat.id);
+    const others = [...this.chats.values()].filter((c) => c !== chat && this.free(c));
     if (before)
       return text(
-        `Not sent: the message ${before.id}${before.from ? ` of ${before.from}` : ""} is not over in the chat ${this.name(chat)} (${stage(before)[0]}), and a chat takes one at a time. Wait for it (${STATUS_TOOL} with wait_seconds) or end it (${STOP_TOOL}), then send this one again.${chat.state === "running" ? ` ${own}` : ""}`,
+        `Not sent: the message ${before.id}${before.from ? ` of ${before.from}` : ""} is not over in the chat ${this.name(chat)} (${stage(before)[0]}), and a chat takes one at a time. Wait for it (${STATUS_TOOL} with wait_seconds) or end it (${STOP_TOOL}), then send this one again.${chat.state === "running" ? ` ${own}` : ""}${others.length ? `\nIf it need not be this chat, these are free now:\n${this.list(others)}` : ""}`,
         true,
       );
     if (chat.state === "running") return text(`Not sent: the AI of the chat ${this.name(chat)} is running a tool on this computer now and waits for it. ${own} If not, send it again in a minute.`, true);
@@ -434,11 +468,22 @@ export class Chats {
         `Not sent: the extension in the chat ${this.name(chat)} cannot open a new chat; that takes Gemini MCP Bridge ${NEW_CHAT_VERSION} or later. Tell the user to update the extension. Send it again without "new_chat" only if the message may go into the conversation there is.`,
         true,
       );
+    const there = [...this.jobs.values()].filter((j) => j.chat === chat.id);
+    const last = there.at(-1);
+    const mine = there.filter((j) => j.by !== undefined && j.by === ctx.by).at(-1);
+    // two programs in one tab: the one would go on in the other's conversation, and nobody would notice
+    if (!newChat && mine && !mine.warned && there.slice(there.indexOf(mine) + 1).some((j) => j.newChat && j.inChat)) {
+      mine.warned = true;
+      return text(
+        `Not sent: since your last message in the chat ${this.name(chat)}, another program opened a new chat in that tab (${last?.id}: "${last?.title}"). Its AI no longer knows what you asked before. Send it with "new_chat": true and all that AI needs to know${others.length ? ", or to another chat" : ""}; sent again as it is, it goes into the other program's conversation.`,
+        true,
+      );
+    }
     const id = randomBytes(6).toString("hex");
-    const job = this.keep({ id, from: ctx.from, title: oneLine(message, 60), message: { id, from: ctx.from, text: message, ...(newChat ? { new_chat: true } : {}) }, chat, status: "queued" });
+    const job = this.keep({ id, from: ctx.from, by: ctx.by, newChat, title: oneLine(message, 60), message: { id, from: ctx.from, text: message, ...(newChat ? { new_chat: true } : {}) }, chat, status: "queued" });
     (ctx.log ?? this.log).info(`${ctx.from} sends the message ${id} to the chat ${chat.id} ${oneLine(this.name(chat), 100)}${newChat ? ", a new one in that tab" : ""}: ${message.length} characters`);
     this.hand(chat);
-    return text(`Message ${id} is on its way to the chat ${job.chatName} (chat "${chat.id}")${newChat ? ", as the first of a new chat" : ""}. The answer is not here yet: ask ${STATUS_TOOL} with this id and wait_seconds, then ${READ_TOOL}.`);
+    return text(`Message ${id} is on its way to the chat ${job.chatName} (chat "${chat.id}")${newChat ? ", as the first of a new chat" : ""}. The answer is not here yet: ask ${STATUS_TOOL} with this id and wait_seconds, then ${READ_TOOL}.${!newChat && last?.by && last.by !== ctx.by ? ` It goes on in a conversation where another program wrote last (${last.id}${last.title ? `: "${last.title}"` : ""}).` : ""}`);
   }
 
   private async status(j: Job, seconds: number, ctx: AskContext): Promise<CallToolResult> {
@@ -459,18 +504,20 @@ export class Chats {
     );
     const [word, what] = stage(j);
     const sec = Math.round(((j.ended ?? Date.now()) - j.started) / 1000);
-    return text(`state: ${word}\n${what}\n(message ${j.id}, chat "${j.chat}", ${over(j) ? `over after ${sec} s` : `sent ${sec} s ago`})`);
+    const stops = this.closed && !over(j) ? `\nThis MCP server is being stopped now. The chat goes on with the message: ask again, with the same id, when the server runs again.` : "";
+    return text(`state: ${word}\n${what}${stops}\n(message ${j.id}, chat "${j.chat}", ${over(j) ? `over after ${sec} s` : `sent ${sec} s ago`})`);
   }
 
   /** Waits till `ok`, looked at after each change of the message, for `ms` at most, or till the program gives up. */
   private until(j: Job, ok: () => boolean, ms: number, ctx: AskContext, began = Date.now()): Promise<void> {
-    if (ms <= 0 || ok() || ctx.signal?.aborted) return Promise.resolve();
+    if (ms <= 0 || ok() || ctx.signal?.aborted || this.closed) return Promise.resolve();
     return new Promise((resolve) => {
       const say = () => ctx.progress?.(Math.round((Date.now() - began) / 1000), stage(j)[1]);
       const finish = () => {
         clearTimeout(timer);
         clearInterval(beat);
         j.waiting.delete(look);
+        this.waits.delete(finish);
         ctx.signal?.removeEventListener("abort", finish);
         resolve();
       };
@@ -478,6 +525,7 @@ export class Chats {
       const timer = setTimeout(finish, ms);
       const beat = setInterval(say, PROGRESS_MS);
       j.waiting.add(look);
+      this.waits.add(finish);
       ctx.signal?.addEventListener("abort", finish, { once: true });
       say();
     });
@@ -512,7 +560,7 @@ export class Chats {
   // -------------------------------------------------------------------------------------------------------
   // The messages
 
-  private keep(j: Pick<Job, "id" | "from" | "title" | "message" | "status"> & { chat: Chat }): Job {
+  private keep(j: Pick<Job, "id" | "from" | "by" | "newChat" | "title" | "message" | "status"> & { chat: Chat }): Job {
     const job: Job = { ...j, chat: j.chat.id, chatName: this.name(j.chat), state: "held", inChat: false, text: "", started: Date.now(), waiting: new Set() };
     this.jobs.set(job.id, job);
     job.limit = setTimeout(() => {
@@ -667,7 +715,10 @@ export class Chats {
     // a call of the page takes the place of the one before (it told of another state)
     c.open?.({});
     clearTimeout(c.gone);
-    c.title = oneLine(typeof args.title === "string" ? args.title : "", 100) || "untitled";
+    // a page may name a conversation after its first message, which begins with the extension's instructions: to the
+    // program they would read like somebody's orders
+    const title = typeof args.title === "string" ? args.title.trim() : "";
+    c.title = title.startsWith("[MCP Bridge") ? "untitled" : oneLine(title, 100) || "untitled";
     c.site = oneLine(typeof args.site === "string" ? args.site : "", 100);
     if (!known) {
       this.chats.set(id, c);
